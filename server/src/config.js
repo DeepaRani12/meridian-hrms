@@ -1,0 +1,2 @@
+import dotenv from 'dotenv'; dotenv.config();
+export const config = { port: process.env.PORT || 5000, mongoUri: process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/hrms', jwtSecret: process.env.JWT_SECRET || '', jwtExpiresIn: process.env.JWT_EXPIRES_IN || '1d', clientUrl: process.env.CLIENT_URL || 'http://localhost:5173', faceThreshold: Number(process.env.FACE_MATCH_THRESHOLD || 0.5), cooldownMinutes: Number(process.env.FACE_CHECK_COOLDOWN_MINUTES || 5), challengeTtl: Number(process.env.CHALLENGE_TTL_SECONDS || 60), encryptionKey: process.env.FACE_ENCRYPTION_KEY || '' };

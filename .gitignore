@@ -1,0 +1,41 @@
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Build files
+dist/
+build/
+coverage/
+
+# Face recognition models
+client/public/models/
+
+# Logs
+*.log
+logs/
+
+# Operating system files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Editor files
+.vscode/
+.idea/
+
+# Database backups and dumps
+*.dump
+*.bson
+*.archive
+
+# Private keys and certificates
+*.pem
+*.key
+*.p12
+*.pfx
