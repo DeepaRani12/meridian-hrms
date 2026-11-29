@@ -1,0 +1,206 @@
+/*
+ * Tailwind v4 entry: config lives here, with no tailwind.config.js or PostCSS plugin.
+ * - Keep every @import in this top block, above @theme and the rest of the file. Install an
+ *   npm package before @importing its CSS. Never @import a remote URL (web fonts, CDN CSS): the
+ *   build resolves @import from the filesystem. Load those with a <link> in the head() of
+ *   src/routes/__root.tsx and name the family in a --font-* token in @theme inline below.
+ */
+@import "tailwindcss" source(none);
+@source "../src";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+/*
+ * Design system definition.
+ *
+ * The design lives in this file: oklch color tokens on the shadcn variables
+ * (--background, --foreground, --primary, --secondary, --muted, --accent, ...) plus
+ * new tokens as needed, font tokens, and custom styles and animations.
+ *
+ * The @theme inline block maps CSS custom properties to Tailwind utility
+ * classes (e.g. --color-primary -> bg-primary, text-primary).
+ *
+ * The :root and .dark blocks define the actual color values using oklch.
+ * All colors MUST use oklch format.
+ *
+ * To add a new semantic color:
+ * 1. Add the variable to :root (light value) and .dark (dark value)
+ * 2. Register it in @theme inline as --color-<name>: var(--<name>)
+ */
+
+@theme inline {
+  --font-serif: "Merriweather", Georgia, serif;
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+  --radius-3xl: calc(var(--radius) + 12px);
+  --radius-4xl: calc(var(--radius) + 16px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-ring-offset-background: var(--background);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-meridian-navy: var(--meridian-navy);
+  --color-meridian-deep: var(--meridian-deep);
+  --color-meridian-blue: var(--meridian-blue);
+  --color-meridian-blue-soft: var(--meridian-blue-soft);
+  --color-meridian-teal: var(--meridian-teal);
+  --color-meridian-green: var(--meridian-green);
+  --color-meridian-amber: var(--meridian-amber);
+  --color-meridian-red: var(--meridian-red);
+  --color-meridian-surface: var(--meridian-surface);
+  --color-meridian-line: var(--meridian-line);
+}
+
+:root {
+  --radius: 0.375rem;
+  --meridian-navy: oklch(0.35 0.045 249);
+  --meridian-deep: oklch(0.27 0.045 250);
+  --meridian-blue: oklch(0.49 0.105 244);
+  --meridian-blue-soft: oklch(0.94 0.035 239);
+  --meridian-teal: oklch(0.56 0.09 178);
+  --meridian-green: oklch(0.57 0.12 154);
+  --meridian-amber: oklch(0.72 0.13 75);
+  --meridian-red: oklch(0.58 0.16 25);
+  --meridian-surface: oklch(0.985 0.008 245);
+  --meridian-line: oklch(0.91 0.014 247);
+  --background: oklch(0.965 0.012 247);
+  --foreground: oklch(0.28 0.035 250);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.28 0.035 250);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.28 0.035 250);
+  --primary: var(--meridian-navy);
+  --primary-foreground: oklch(0.99 0.003 250);
+  --secondary: oklch(0.94 0.02 241);
+  --secondary-foreground: oklch(0.31 0.04 248);
+  --muted: oklch(0.95 0.012 246);
+  --muted-foreground: oklch(0.52 0.03 250);
+  --accent: oklch(0.92 0.035 237);
+  --accent-foreground: oklch(0.31 0.04 248);
+  --destructive: var(--meridian-red);
+  --destructive-foreground: oklch(0.99 0.003 25);
+  --border: var(--meridian-line);
+  --input: var(--meridian-line);
+  --ring: oklch(0.59 0.08 243);
+  --chart-1: var(--meridian-blue);
+  --chart-2: var(--meridian-teal);
+  --chart-3: var(--meridian-amber);
+  --chart-4: var(--meridian-green);
+  --chart-5: var(--meridian-red);
+  --sidebar: var(--meridian-deep);
+  --sidebar-foreground: oklch(0.96 0.01 247);
+  --sidebar-primary: var(--meridian-blue);
+  --sidebar-primary-foreground: oklch(0.99 0.003 250);
+  --sidebar-accent: oklch(0.34 0.045 250);
+  --sidebar-accent-foreground: oklch(0.99 0.003 250);
+  --sidebar-border: oklch(0.39 0.04 250);
+  --sidebar-ring: oklch(0.72 0.04 244);
+}
+
+.dark {
+  color-scheme: dark;
+  --background: oklch(0.21 0.03 250);
+  --foreground: oklch(0.96 0.01 247);
+  --card: oklch(0.27 0.035 250);
+  --card-foreground: oklch(0.96 0.01 247);
+  --popover: oklch(0.27 0.035 250);
+  --popover-foreground: oklch(0.96 0.01 247);
+  --primary: oklch(0.78 0.07 241);
+  --primary-foreground: oklch(0.2 0.03 250);
+  --secondary: oklch(0.32 0.04 250);
+  --secondary-foreground: oklch(0.96 0.01 247);
+  --muted: oklch(0.32 0.04 250);
+  --muted-foreground: oklch(0.73 0.025 246);
+  --accent: oklch(0.34 0.045 250);
+  --accent-foreground: oklch(0.96 0.01 247);
+  --destructive: oklch(0.68 0.14 25);
+  --destructive-foreground: oklch(0.96 0.01 247);
+  --border: oklch(1 0 0 / 12%);
+  --input: oklch(1 0 0 / 16%);
+  --ring: oklch(0.69 0.04 244);
+  --chart-1: oklch(0.69 0.1 243);
+  --chart-2: oklch(0.68 0.09 178);
+  --chart-3: oklch(0.77 0.13 75);
+  --chart-4: oklch(0.68 0.12 154);
+  --chart-5: oklch(0.68 0.14 25);
+  --sidebar: oklch(0.18 0.03 250);
+  --sidebar-foreground: oklch(0.96 0.01 247);
+  --sidebar-primary: oklch(0.69 0.1 243);
+  --sidebar-primary-foreground: oklch(0.99 0.003 250);
+  --sidebar-accent: oklch(0.29 0.04 250);
+  --sidebar-accent-foreground: oklch(0.96 0.01 247);
+  --sidebar-border: oklch(1 0 0 / 12%);
+  --sidebar-ring: oklch(0.69 0.04 244);
+  --meridian-navy: oklch(0.8 0.06 242);
+  --meridian-deep: oklch(0.19 0.03 250);
+  --meridian-blue: oklch(0.69 0.1 243);
+  --meridian-blue-soft: oklch(0.31 0.04 250);
+  --meridian-teal: oklch(0.68 0.09 178);
+  --meridian-green: oklch(0.68 0.12 154);
+  --meridian-amber: oklch(0.77 0.13 75);
+  --meridian-red: oklch(0.68 0.14 25);
+  --meridian-surface: oklch(0.26 0.03 250);
+  --meridian-line: oklch(1 0 0 / 12%);
+}
+
+@layer base {
+  * {
+    border-color: var(--color-border);
+  }
+
+  body {
+    background-color: var(--color-background);
+    color: var(--color-foreground);
+    font-family: "Merriweather", Georgia, serif;
+    font-size: 15px;
+  }
+
+  button, input, textarea, select { font: inherit; }
+  h1, h2, h3, h4, h5, h6 { font-family: "Merriweather", Georgia, serif; }
+}
+
+.dashboard-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 1.25rem; }
+.meridian-scrollbar { scrollbar-width: thin; scrollbar-color: var(--meridian-blue) transparent; }
+.meridian-table { width: 100%; border-collapse: collapse; }
+.meridian-table th { color: var(--muted-foreground); font-size: 0.75rem; font-weight: 700; text-align: left; white-space: nowrap; }
+.meridian-table th, .meridian-table td { padding: 0.9rem 1rem; border-bottom: 1px solid var(--border); }
+.meridian-table tbody tr:last-child td { border-bottom: 0; }
+.meridian-input { min-height: 2.8rem; border: 1px solid var(--input); border-radius: 0.375rem; background: var(--card); padding: 0.55rem 0.75rem; color: var(--foreground); outline: none; }
+.meridian-input:focus { border-color: var(--ring); box-shadow: 0 0 0 2px color-mix(in oklab, var(--ring) 20%, transparent); }
+
+@media (max-width: 767px) {
+  .dashboard-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.85rem; }
+  .meridian-table th, .meridian-table td { padding: 0.75rem 0.8rem; }
+}
