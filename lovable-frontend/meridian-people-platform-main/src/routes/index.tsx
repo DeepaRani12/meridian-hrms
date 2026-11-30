@@ -15,6 +15,10 @@ function ApplicationEntry() {
   useEffect(() => {
     if (loading) return;
     if (user) {
+      if (user.mustChangePassword) {
+        void navigate({ to: "/change-password", replace: true });
+        return;
+      }
       void navigate({
         to: "/workspace/$role/$page",
         params: { role: user.role, page: "overview" },

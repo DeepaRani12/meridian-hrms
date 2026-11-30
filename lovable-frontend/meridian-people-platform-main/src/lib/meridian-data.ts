@@ -23,10 +23,10 @@ export type MeridianRequest = {
   status: "Pending" | "Approved" | "Rejected";
 };
 
-export const roleDetails: Record<WorkspaceRole, { label: string; person: string; email: string; initials: string }> = {
-  admin: { label: "Company Administrator", person: "Ananya Mehta", email: "ananya@meridian.demo", initials: "AM" },
-  hr: { label: "HR Manager", person: "Rohan Kapoor", email: "rohan@meridian.demo", initials: "RK" },
-  employee: { label: "Employee", person: "Priya Nair", email: "priya@meridian.demo", initials: "PN" },
+export const roleDetails: Record<WorkspaceRole, { label: string }> = {
+  admin: { label: "Company Administrator" },
+  hr: { label: "HR Manager" },
+  employee: { label: "Employee" },
 };
 
 export const workspaceNavigation: Record<WorkspaceRole, { label: string; page: string; icon: string; group?: string }[]> = {

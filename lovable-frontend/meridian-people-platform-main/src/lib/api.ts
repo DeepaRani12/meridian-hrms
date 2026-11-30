@@ -12,9 +12,11 @@ export type ApiUser = {
   role: "admin" | "hr" | "employee";
   department?: string;
   designation?: string;
+  mustChangePassword?: boolean;
 };
 
 export type EmployeeRole = "admin" | "hr" | "employee";
+export type EmploymentType = "full-time" | "part-time" | "contract" | "internship";
 
 export type BackendEmployee = {
   _id: string;
@@ -25,6 +27,7 @@ export type BackendEmployee = {
   department?: string;
   designation?: string;
   joiningDate?: string;
+  employmentType?: EmploymentType;
   role: EmployeeRole;
   isActive: boolean;
   createdAt?: string;
@@ -35,11 +38,12 @@ export type BackendEmployee = {
 export type EmployeeInput = {
   name: string;
   email: string;
-  phone?: string;
-  department?: string;
-  designation?: string;
-  joiningDate?: string;
-  role?: "hr" | "employee";
+  phone: string;
+  department: string;
+  designation: string;
+  joiningDate: string;
+  employmentType: EmploymentType;
+  role: "hr" | "employee";
   isActive?: boolean;
 };
 
@@ -48,7 +52,25 @@ export type EmployeeListResponse = {
   total: number;
   page: number;
   pages: number;
+  departments?: string[];
 };
+
+export type UsersListFilters = { page?: number; limit?: number; search?: string };
+export type BackendUserAccount = {
+  id: string;
+  name: string;
+  email: string;
+  role: EmployeeRole;
+  isActive: boolean;
+  employeeProfile: null | {
+    employeeId: string;
+    department?: string;
+    designation?: string;
+    joiningDate?: string;
+    employmentType?: EmploymentType;
+  };
+};
+export type UsersListResponse = { items: BackendUserAccount[]; total: number; page: number; pages: number };
 
 export type EmployeeMutationUser = {
   id: string;
@@ -176,9 +198,10 @@ export const authApi = {
 };
 
 export const employeeApi = {
-  list({ page = 1, limit = 20, search }: { page?: number; limit?: number; search?: string } = {}) {
+  list({ page = 1, limit = 20, search, department }: { page?: number; limit?: number; search?: string; department?: string } = {}) {
     const params = new URLSearchParams({ page: String(page), limit: String(limit) });
     if (search?.trim()) params.set("search", search.trim());
+    if (department?.trim()) params.set("department", department.trim());
     return apiRequest<EmployeeListResponse>(`/employees?${params.toString()}`);
   },
   create(input: EmployeeInput) {
@@ -197,6 +220,14 @@ export const employeeApi = {
     return apiRequest<{ success: true }>(`/employees/${encodeURIComponent(employeeId)}`, {
       method: "DELETE",
     });
+  },
+};
+
+export const usersApi = {
+  list({ page = 1, limit = 10, search }: UsersListFilters = {}) {
+    const params = new URLSearchParams({ page: String(page), limit: String(limit) });
+    if (search?.trim()) params.set("search", search.trim());
+    return apiRequest<UsersListResponse>(`/users?${params.toString()}`);
   },
 };
 

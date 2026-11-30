@@ -10,6 +10,7 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as ChangePasswordRouteImport } from './routes/change-password'
 import { Route as KioskRouteImport } from './routes/kiosk'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as WorkspaceRolePageRouteImport } from './routes/workspace.$role.$page'
@@ -17,6 +18,11 @@ import { Route as WorkspaceRolePageRouteImport } from './routes/workspace.$role.
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ChangePasswordRoute = ChangePasswordRouteImport.update({
+  id: '/change-password',
+  path: '/change-password',
   getParentRoute: () => rootRouteImport,
 } as any)
 const KioskRoute = KioskRouteImport.update({
@@ -37,12 +43,14 @@ const WorkspaceRolePageRoute = WorkspaceRolePageRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/change-password': typeof ChangePasswordRoute
   '/kiosk': typeof KioskRoute
   '/login': typeof LoginRoute
   '/workspace/$role/$page': typeof WorkspaceRolePageRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/change-password': typeof ChangePasswordRoute
   '/kiosk': typeof KioskRoute
   '/login': typeof LoginRoute
   '/workspace/$role/$page': typeof WorkspaceRolePageRoute
@@ -50,20 +58,29 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/change-password': typeof ChangePasswordRoute
   '/kiosk': typeof KioskRoute
   '/login': typeof LoginRoute
   '/workspace/$role/$page': typeof WorkspaceRolePageRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/kiosk' | '/login' | '/workspace/$role/$page'
+  fullPaths:
+    '/' | '/change-password' | '/kiosk' | '/login' | '/workspace/$role/$page'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/kiosk' | '/login' | '/workspace/$role/$page'
-  id: '__root__' | '/' | '/kiosk' | '/login' | '/workspace/$role/$page'
+  to: '/' | '/change-password' | '/kiosk' | '/login' | '/workspace/$role/$page'
+  id:
+    | '__root__'
+    | '/'
+    | '/change-password'
+    | '/kiosk'
+    | '/login'
+    | '/workspace/$role/$page'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  ChangePasswordRoute: typeof ChangePasswordRoute
   KioskRoute: typeof KioskRoute
   LoginRoute: typeof LoginRoute
   WorkspaceRolePageRoute: typeof WorkspaceRolePageRoute
@@ -76,6 +93,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/change-password': {
+      id: '/change-password'
+      path: '/change-password'
+      fullPath: '/change-password'
+      preLoaderRoute: typeof ChangePasswordRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/kiosk': {
@@ -104,6 +128,7 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  ChangePasswordRoute: ChangePasswordRoute,
   KioskRoute: KioskRoute,
   LoginRoute: LoginRoute,
   WorkspaceRolePageRoute: WorkspaceRolePageRoute,

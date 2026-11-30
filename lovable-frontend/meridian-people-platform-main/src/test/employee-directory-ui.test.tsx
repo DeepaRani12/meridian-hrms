@@ -12,18 +12,19 @@ type TestEmployee = {
   department: string;
   designation: string;
   role: "hr" | "employee";
+  employmentType: "full-time" | "part-time" | "contract" | "internship";
   isActive: boolean;
   faceEnrolled: boolean;
 };
 
 const startingEmployees: TestEmployee[] = [
-  { _id: "u1", employeeId: "EMP001", name: "Aarav Sharma", email: "aarav@example.com", department: "Engineering", designation: "Engineer", role: "employee", isActive: true, faceEnrolled: false },
-  { _id: "u2", employeeId: "EMP002", name: "Maya Iyer", email: "maya@example.com", department: "People", designation: "People Partner", role: "hr", isActive: true, faceEnrolled: true },
-  { _id: "u3", employeeId: "EMP003", name: "Dev Patel", email: "dev@example.com", department: "Engineering", designation: "QA Engineer", role: "employee", isActive: true, faceEnrolled: false },
-  { _id: "u4", employeeId: "EMP004", name: "Aisha Khan", email: "aisha@example.com", department: "Customer success", designation: "Account Lead", role: "employee", isActive: true, faceEnrolled: false },
-  { _id: "u5", employeeId: "EMP005", name: "Kabir Shah", email: "kabir@example.com", department: "Finance", designation: "Analyst", role: "employee", isActive: true, faceEnrolled: false },
-  { _id: "u6", employeeId: "EMP006", name: "Nikhil Rao", email: "nikhil@example.com", department: "Product", designation: "Product Analyst", role: "employee", isActive: true, faceEnrolled: false },
-  { _id: "u7", employeeId: "EMP007", name: "Ishita Bose", email: "ishita@example.com", department: "Operations", designation: "Operations Manager", role: "employee", isActive: true, faceEnrolled: false },
+  { _id: "u1", employeeId: "EMP001", name: "Aarav Sharma", email: "aarav@example.com", department: "Engineering", designation: "Engineer", role: "employee", employmentType: "full-time", isActive: true, faceEnrolled: false },
+  { _id: "u2", employeeId: "EMP002", name: "Maya Iyer", email: "maya@example.com", department: "People", designation: "People Partner", role: "hr", employmentType: "full-time", isActive: true, faceEnrolled: true },
+  { _id: "u3", employeeId: "EMP003", name: "Dev Patel", email: "dev@example.com", department: "Engineering", designation: "QA Engineer", role: "employee", employmentType: "contract", isActive: true, faceEnrolled: false },
+  { _id: "u4", employeeId: "EMP004", name: "Aisha Khan", email: "aisha@example.com", department: "Customer success", designation: "Account Lead", role: "employee", employmentType: "full-time", isActive: true, faceEnrolled: false },
+  { _id: "u5", employeeId: "EMP005", name: "Kabir Shah", email: "kabir@example.com", department: "Finance", designation: "Analyst", role: "employee", employmentType: "part-time", isActive: true, faceEnrolled: false },
+  { _id: "u6", employeeId: "EMP006", name: "Nikhil Rao", email: "nikhil@example.com", department: "Product", designation: "Product Analyst", role: "employee", employmentType: "full-time", isActive: true, faceEnrolled: false },
+  { _id: "u7", employeeId: "EMP007", name: "Ishita Bose", email: "ishita@example.com", department: "Operations", designation: "Operations Manager", role: "employee", employmentType: "internship", isActive: true, faceEnrolled: false },
 ];
 
 let records: TestEmployee[];
@@ -31,10 +32,11 @@ let fetchMock: ReturnType<typeof vi.fn>;
 
 function listPayload(url: URL) {
   const search = (url.searchParams.get("search") ?? "").toLowerCase();
-  const filtered = records.filter((item) => !search || `${item.name} ${item.email} ${item.employeeId} ${item.department}`.toLowerCase().includes(search));
+  const department = url.searchParams.get("department");
+  const filtered = records.filter((item) => (!department || item.department === department) && (!search || `${item.name} ${item.email} ${item.employeeId} ${item.department}`.toLowerCase().includes(search)));
   const page = Number(url.searchParams.get("page") ?? 1);
   const limit = Number(url.searchParams.get("limit") ?? 20);
-  return { items: filtered.slice((page - 1) * limit, page * limit), total: filtered.length, page, pages: Math.ceil(filtered.length / limit) };
+  return { items: filtered.slice((page - 1) * limit, page * limit), total: filtered.length, page, pages: Math.ceil(filtered.length / limit), departments: [...new Set(records.map((item) => item.department))] };
 }
 
 function response(value: unknown, status = 200) {
@@ -116,13 +118,18 @@ describe("EmployeeDirectory", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add employee" }));
     fireEvent.change(screen.getByLabelText("Full name"), { target: { value: "New Hire" } });
     fireEvent.change(screen.getByLabelText("Email address"), { target: { value: "new@example.com" } });
+    fireEvent.change(screen.getByLabelText("Phone"), { target: { value: "+91 98765 43210" } });
+    fireEvent.change(screen.getByLabelText("Department"), { target: { value: "Engineering" } });
+    fireEvent.change(screen.getByLabelText("Designation"), { target: { value: "Engineer" } });
+    fireEvent.change(screen.getByLabelText("Joining date"), { target: { value: "2026-01-15" } });
+    fireEvent.change(screen.getByLabelText("Employment type"), { target: { value: "full-time" } });
     fireEvent.click(screen.getByRole("button", { name: "Create employee" }));
 
     expect(await screen.findByText("generated-once")).toBeInTheDocument();
     const createCall = fetchMock.mock.calls.find(([input, init]) => String(input).endsWith("/employees") && (init as RequestInit).method === "POST");
     expect(createCall).toBeDefined();
-    expect(JSON.parse((createCall?.[1] as RequestInit).body as string)).toMatchObject({ name: "New Hire", email: "new@example.com", role: "employee" });
-    await waitFor(() => expect(fetchMock.mock.calls.filter(([input, init]) => new URL(String(input)).pathname.endsWith("/employees") && (init as RequestInit).method !== "POST").length).toBeGreaterThan(2));
+    expect(JSON.parse((createCall?.[1] as RequestInit).body as string)).toMatchObject({ name: "New Hire", email: "new@example.com", role: "employee", employmentType: "full-time" });
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([input, init]) => new URL(String(input)).pathname.endsWith("/employees") && (init as RequestInit).method !== "POST").length).toBeGreaterThan(1));
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     expect(screen.queryByText("generated-once")).not.toBeInTheDocument();
   });

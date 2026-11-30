@@ -5,6 +5,7 @@ type AuthContextValue = {
   user: ApiUser | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<ApiUser>;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
   logout: () => void;
 };
 
@@ -50,6 +51,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       storeToken(result.token);
       setUser(result.user);
       return result.user;
+    },
+    async changePassword(currentPassword, newPassword) {
+      await authApi.changePassword(currentPassword, newPassword);
+      const { user: updatedUser } = await authApi.me();
+      setUser(updatedUser);
     },
     logout() {
       clearStoredToken();

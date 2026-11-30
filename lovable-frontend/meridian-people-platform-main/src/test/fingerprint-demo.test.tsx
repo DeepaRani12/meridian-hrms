@@ -41,7 +41,7 @@ let fetchMock: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   localStorage.setItem(TOKEN_KEY, "test-session-token");
-  useAuthMock.mockReturnValue({ user: employeeAccount, loading: false, login: vi.fn(), logout: vi.fn() });
+  useAuthMock.mockReturnValue({ user: employeeAccount, loading: false, login: vi.fn(), changePassword: vi.fn(), logout: vi.fn() });
   fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input));
     if (url.pathname.endsWith("/employees")) return response({ items: directoryEmployees, total: directoryEmployees.length, page: 1, pages: 1 });
@@ -92,7 +92,7 @@ describe("fingerprint attendance demo identity and isolation", () => {
   });
 
   it("loads Admin employee choices from the real Employee Directory and excludes inactive and non-employee accounts", async () => {
-    useAuthMock.mockReturnValue({ user: adminAccount, loading: false, login: vi.fn(), logout: vi.fn() });
+    useAuthMock.mockReturnValue({ user: adminAccount, loading: false, login: vi.fn(), changePassword: vi.fn(), logout: vi.fn() });
     render(<FingerprintDemo />);
 
     expect(await screen.findByText("Enrollment status monitoring")).toBeInTheDocument();
@@ -116,7 +116,7 @@ describe("fingerprint attendance demo identity and isolation", () => {
   });
 
   it("allows HR to choose a real employee but uses only demo operations", async () => {
-    useAuthMock.mockReturnValue({ user: { ...adminAccount, id: "mongo-hr-login", role: "hr", name: "HR Manager" }, loading: false, login: vi.fn(), logout: vi.fn() });
+    useAuthMock.mockReturnValue({ user: { ...adminAccount, id: "mongo-hr-login", role: "hr", name: "HR Manager" }, loading: false, login: vi.fn(), changePassword: vi.fn(), logout: vi.fn() });
     render(<FingerprintDemo />);
 
     expect(await screen.findByText("Enrollment status monitoring")).toBeInTheDocument();

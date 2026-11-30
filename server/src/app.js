@@ -3,6 +3,7 @@ const app=express();app.use(helmet());app.use(cors({origin:config.clientUrl}));a
 const authLimiter=rateLimit({windowMs:60000,limit:10,standardHeaders:true,legacyHeaders:false,keyGenerator:req=>req.user?.id||req.ip});
 app.get('/api/health',(req,res)=>res.json({status:'ok'}));app.post('/api/auth/login',authLimiter,authController.login);app.use('/api',auth);
 app.get('/api/auth/me',authController.me);app.post('/api/auth/change-password',authController.changePassword);
+app.get('/api/users',allow('admin'),hr.users);
 app.get('/api/employees',allow('admin','hr'),hr.employees);app.post('/api/employees',allow('admin','hr'),hr.createEmployee);app.patch('/api/employees/:id',allow('admin','hr'),hr.updateEmployee);app.delete('/api/employees/:id',allow('admin'),hr.deleteEmployee);
 app.get('/api/attendance',allow('admin','hr'),hr.attendanceList);app.post('/api/attendance/manual',allow('admin','hr'),hr.manualAttendance);app.get('/api/attendance/me',hr.myAttendance);app.get('/api/dashboard',allow('admin','hr'),hr.dashboard);
 app.post('/api/face/enroll',face.enroll);app.delete('/api/face/enroll/me',face.removeMe);app.delete('/api/face/enroll/:employeeId',allow('admin','hr'),face.removeEmployee);app.get('/api/face/status/me',face.statusMe);app.get('/api/face/status',allow('admin','hr'),face.statusList);

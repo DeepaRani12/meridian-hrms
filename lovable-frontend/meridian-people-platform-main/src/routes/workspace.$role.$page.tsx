@@ -25,6 +25,8 @@ function WorkspaceRoute() {
     if (loading) return;
     if (!user) {
       void navigate({ to: "/login", replace: true });
+    } else if (user.mustChangePassword) {
+      void navigate({ to: "/change-password", replace: true });
     } else if (!isWorkspaceRole(user.role) || !canAccessWorkspace(user.role, role)) {
       if (isWorkspaceRole(user.role)) {
         void navigate({ to: "/workspace/$role/$page", params: { role: user.role, page: "overview" }, replace: true });
@@ -34,7 +36,7 @@ function WorkspaceRoute() {
     }
   }, [loading, navigate, role, user]);
 
-  if (loading || !user || !isWorkspaceRole(user.role) || !canAccessWorkspace(user.role, role)) {
+  if (loading || !user || user.mustChangePassword || !isWorkspaceRole(user.role) || !canAccessWorkspace(user.role, role)) {
     return <main className="grid min-h-dvh place-items-center bg-background p-6 text-center"><p className="text-muted-foreground">Opening your workspace…</p></main>;
   }
   return <WorkspaceApp role={user.role} user={user} page={page} />;

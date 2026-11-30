@@ -27,7 +27,11 @@ function LoginPage() {
     setError("");
     try {
       const user = await login(email, password);
-      await navigate({ to: "/workspace/$role/$page", params: { role: user.role, page: "overview" } });
+      if (user.mustChangePassword) {
+        await navigate({ to: "/change-password" });
+      } else {
+        await navigate({ to: "/workspace/$role/$page", params: { role: user.role, page: "overview" } });
+      }
     } catch (issue) {
       setError(issue instanceof ApiError ? issue.message : "Unable to sign in. Please try again.");
       setBusy(false);
