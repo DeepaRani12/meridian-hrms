@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
-  Activity, ArrowDownRight, ArrowRight, ArrowUpRight, Bell, CalendarDays, CalendarPlus, Fingerprint,
+  Activity, ArrowDownRight, ArrowRight, ArrowUpRight, Bell, CalendarDays, CalendarPlus, Fingerprint, ScanFace,
   ChartNoAxesColumnIncreasing, Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp,
   Clock3, Download, FileText, Filter, LayoutDashboard, LogOut, MapPin, Menu, MoreHorizontal, Pencil, UserRoundX,
   Monitor, Search, Settings2, ShieldCheck, Sparkles, Timer, Users, WalletCards, X,
@@ -14,6 +14,7 @@ import { ApiError, employeeApi, type ApiUser, type EmployeeInput } from "@/lib/a
 import { canManageEmployee, filterDirectoryEmployees, mapBackendEmployee, toDateInputValue, type DirectoryEmployee } from "@/lib/employee-directory";
 import { AttendanceManagement, EmployeeAttendanceHistory } from "@/components/meridian/attendance";
 import { FingerprintDemo } from "@/components/meridian/fingerprint-demo";
+import { FaceRecognition } from "@/components/meridian/face-recognition";
 import {
   devices, employees as seedEmployees, formatINR, locations,
   pageTitles, requests as seedRequests, roleDetails, shifts, workspaceNavigation,
@@ -27,7 +28,7 @@ const iconMap = {
   "settings-2": Settings2, "clock-3": Clock3, "calendar-days": CalendarDays,
   "calendar-clock": CalendarDays, timer: Timer, bell: Bell, "contact-round": Users,
   "calendar-plus": CalendarPlus,
-  fingerprint: Fingerprint,
+  fingerprint: Fingerprint, "scan-face": ScanFace,
 };
 
 function useBrowserList<T>(key: string, seed: T[]) {
@@ -431,8 +432,9 @@ export function WorkspaceApp({ role, user, page }: { role: WorkspaceRole; user: 
         {activePage === "overview" && role !== "employee" ? <ManagementDashboard role={role} requests={requests} updateRequest={updateRequest} /> : null}
         {activePage === "employees" ? <><div className="mb-4 flex flex-wrap items-center justify-between gap-3"><p className="text-sm text-muted-foreground">A current directory across all company teams.</p><div className="relative w-full max-w-sm md:hidden"><Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" /><Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search name, email, ID or department" className="pl-10" /></div></div><EmployeeDirectory role={role} query={search} /></> : null}
         {activePage === "fingerprint" ? <FingerprintDemo /> : null}
-        {role === "employee" && activePage !== "overview" && activePage !== "employees" && activePage !== "fingerprint" ? <EmployeePortalModule page={activePage} employee={employee} clockedIn={clockedIn} onPunch={() => setClockedIn(!clockedIn)} /> : null}
-        {activePage !== "overview" && activePage !== "fingerprint" && !(role === "employee" && activePage !== "employees") && activePage !== "employees" ? <GenericModule role={role} page={activePage} query={search} /> : null}
+        {activePage === "face" ? <FaceRecognition user={user} /> : null}
+        {role === "employee" && activePage !== "overview" && activePage !== "employees" && activePage !== "fingerprint" && activePage !== "face" ? <EmployeePortalModule page={activePage} employee={employee} clockedIn={clockedIn} onPunch={() => setClockedIn(!clockedIn)} /> : null}
+        {activePage !== "overview" && activePage !== "fingerprint" && activePage !== "face" && !(role === "employee" && activePage !== "employees") && activePage !== "employees" ? <GenericModule role={role} page={activePage} query={search} /> : null}
         {role !== "employee" && activePage === "attendance" ? <AttendanceManagement role={role} query={search} /> : null}
         {role !== "employee" && activePage === "leave" ? <ActionQueue requests={requests.filter((item) => item.kind === "Leave")} onUpdate={updateRequest} /> : null}
         {role !== "employee" && activePage === "overtime" ? <ActionQueue requests={requests.filter((item) => item.kind === "Overtime")} onUpdate={updateRequest} /> : null}

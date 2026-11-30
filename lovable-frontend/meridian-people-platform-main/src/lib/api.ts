@@ -86,6 +86,11 @@ export type BackendAttendance = {
 
 export type AttendanceListResponse = { items: BackendAttendance[] };
 
+export type FaceChallenge = { challengeId: string; type: "blink" | "turn_left" | "turn_right"; expiresAt: string };
+export type FaceAttendanceResult = { success: true; action: "check-in" | "check-out"; distance: number; attendance: BackendAttendance };
+export type FaceAttempt = { _id: string; employee?: { _id?: string; name: string; employeeId?: string }; success: boolean; distance?: number; reason?: string; ip?: string; userAgent?: string; createdAt: string };
+export type FaceAttemptListResponse = { items: FaceAttempt[]; total: number; page: number; pages: number };
+
 export type AttendanceListFilters = {
   from?: string;
   to?: string;
@@ -219,6 +224,22 @@ export const attendanceApi = {
       body: JSON.stringify(input),
     });
   },
+};
+
+export const faceApi = {
+  enroll(descriptors: number[][], consent: true, employeeId?: string) {
+    return apiRequest<{ success: true; message: string }>("/face/enroll", { method: "POST", body: JSON.stringify({ descriptors, consent, ...(employeeId ? { employeeId } : {}) }) });
+  },
+  challenge() { return apiRequest<FaceChallenge>("/face/challenge", { method: "POST" }); },
+  verifyAttendance(descriptor: number[], challengeId: string) {
+    return apiRequest<FaceAttendanceResult>("/face/verify-attendance", { method: "POST", body: JSON.stringify({ descriptor, challengeId }) });
+  },
+  statusMe() { return apiRequest<{ enrolled: boolean; enrolledAt: string | null }>("/face/status/me"); },
+  statusList() { return apiRequest<{ items: Array<BackendEmployee & { enrolled: boolean; enrolledAt: string | null }> }>("/face/status"); },
+  remove(employeeId?: string) {
+    return apiRequest<{ success: true }>(employeeId ? `/face/enroll/${encodeURIComponent(employeeId)}` : "/face/enroll/me", { method: "DELETE" });
+  },
+  attempts(page = 1, limit = 20) { return apiRequest<FaceAttemptListResponse>(`/face/attempts?page=${page}&limit=${limit}`); },
 };
 
 export { TOKEN_KEY, UNAUTHORIZED_EVENT };

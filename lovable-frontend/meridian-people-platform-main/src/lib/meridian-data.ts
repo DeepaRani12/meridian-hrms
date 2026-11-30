@@ -33,6 +33,7 @@ export const workspaceNavigation: Record<WorkspaceRole, { label: string; page: s
   admin: [
     { label: "Executive overview", page: "overview", icon: "layout-dashboard", group: "WORKFORCE" },
     { label: "Employees", page: "employees", icon: "users" },
+    { label: "Face attendance", page: "face", icon: "scan-face", group: "ATTENDANCE" },
     { label: "Fingerprint attendance · demo", page: "fingerprint", icon: "fingerprint", group: "ATTENDANCE" },
     { label: "Devices", page: "devices", icon: "monitor" },
     { label: "Locations", page: "locations", icon: "map-pin" },
@@ -46,6 +47,7 @@ export const workspaceNavigation: Record<WorkspaceRole, { label: string; page: s
     { label: "HR overview", page: "overview", icon: "layout-dashboard", group: "PEOPLE" },
     { label: "Employees", page: "employees", icon: "users" },
     { label: "Attendance", page: "attendance", icon: "clock-3" },
+    { label: "Face attendance", page: "face", icon: "scan-face" },
     { label: "Fingerprint attendance · demo", page: "fingerprint", icon: "fingerprint" },
     { label: "Leave management", page: "leave", icon: "calendar-days" },
     { label: "Shift management", page: "shifts", icon: "calendar-clock" },
@@ -58,6 +60,7 @@ export const workspaceNavigation: Record<WorkspaceRole, { label: string; page: s
   employee: [
     { label: "My dashboard", page: "overview", icon: "layout-dashboard", group: "MY WORKSPACE" },
     { label: "My attendance", page: "attendance", icon: "clock-3" },
+    { label: "Face attendance", page: "face", icon: "scan-face" },
     { label: "My fingerprint attendance · demo", page: "fingerprint", icon: "fingerprint" },
     { label: "Apply for leave", page: "leave", icon: "calendar-plus" },
     { label: "My shifts", page: "shifts", icon: "calendar-clock" },
@@ -127,6 +130,7 @@ export const pageTitles: Record<string, string> = {
   settings: "Company settings",
   attendance: "Attendance monitoring",
   fingerprint: "Fingerprint attendance demo",
+  face: "Face attendance",
   leave: "Leave management",
   shifts: "Shift management",
   overtime: "Overtime requests",
