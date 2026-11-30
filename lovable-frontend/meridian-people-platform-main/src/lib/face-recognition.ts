@@ -1,6 +1,7 @@
 import * as faceapi from "@vladmandic/face-api";
 
 let modelsPromise: Promise<void> | undefined;
+let ssdModelPromise: Promise<void> | undefined;
 export async function loadFaceModels() {
   if (!modelsPromise)
     modelsPromise = (async () => {
@@ -17,7 +18,6 @@ export async function loadFaceModels() {
       await tf.ready();
       await Promise.all([
         faceapi.nets.tinyFaceDetector.loadFromUri("/models"),
-        faceapi.nets.ssdMobilenetv1.loadFromUri("/models"),
         faceapi.nets.faceLandmark68Net.loadFromUri("/models"),
         faceapi.nets.faceRecognitionNet.loadFromUri("/models"),
       ]);
@@ -27,6 +27,29 @@ export async function loadFaceModels() {
     });
   await modelsPromise;
   return faceapi;
+}
+
+export async function loadSsdFaceModel() {
+  if (!ssdModelPromise)
+    ssdModelPromise = faceapi.nets.ssdMobilenetv1.loadFromUri("/models").catch((error) => {
+      ssdModelPromise = undefined;
+      throw error;
+    });
+  await ssdModelPromise;
+}
+
+export function detectFaceDescriptorWithSsd(
+  video: HTMLVideoElement,
+  api: Pick<typeof faceapi, "detectAllFaces" | "SsdMobilenetv1Options"> = faceapi,
+) {
+  return api
+    .detectAllFaces(video, new api.SsdMobilenetv1Options({ minConfidence: 0.65 }))
+    .withFaceLandmarks()
+    .withFaceDescriptors();
+}
+
+export function descriptorToNumberArray(descriptor: ArrayLike<number>): number[] {
+  return Array.from(descriptor);
 }
 
 export function sampleQuality(

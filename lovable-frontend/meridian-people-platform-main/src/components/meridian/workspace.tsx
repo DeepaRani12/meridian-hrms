@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
   Activity, ArrowDownRight, ArrowRight, ArrowUpRight, Bell, CalendarDays, CalendarPlus, Fingerprint, ScanFace,
@@ -14,7 +14,7 @@ import { ApiError, employeeApi, type ApiUser, type EmployeeInput } from "@/lib/a
 import { canManageEmployee, filterDirectoryEmployees, mapBackendEmployee, toDateInputValue, type DirectoryEmployee } from "@/lib/employee-directory";
 import { AttendanceManagement, EmployeeAttendanceHistory } from "@/components/meridian/attendance";
 import { FingerprintDemo } from "@/components/meridian/fingerprint-demo";
-import { FaceRecognition } from "@/components/meridian/face-recognition";
+const FaceRecognition = lazy(() => import("@/components/meridian/face-recognition").then((module) => ({ default: module.FaceRecognition })));
 import {
   devices, employees as seedEmployees, formatINR, locations,
   pageTitles, requests as seedRequests, roleDetails, shifts, workspaceNavigation,
@@ -432,7 +432,7 @@ export function WorkspaceApp({ role, user, page }: { role: WorkspaceRole; user: 
         {activePage === "overview" && role !== "employee" ? <ManagementDashboard role={role} requests={requests} updateRequest={updateRequest} /> : null}
         {activePage === "employees" ? <><div className="mb-4 flex flex-wrap items-center justify-between gap-3"><p className="text-sm text-muted-foreground">A current directory across all company teams.</p><div className="relative w-full max-w-sm md:hidden"><Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" /><Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search name, email, ID or department" className="pl-10" /></div></div><EmployeeDirectory role={role} query={search} /></> : null}
         {activePage === "fingerprint" ? <FingerprintDemo /> : null}
-        {activePage === "face" ? <FaceRecognition user={user} /> : null}
+        {activePage === "face" ? <Suspense fallback={<div role="status" className="rounded-md border border-border bg-card p-8 text-center text-sm text-muted-foreground">Opening face attendance…</div>}><FaceRecognition user={user} /></Suspense> : null}
         {role === "employee" && activePage !== "overview" && activePage !== "employees" && activePage !== "fingerprint" && activePage !== "face" ? <EmployeePortalModule page={activePage} employee={employee} clockedIn={clockedIn} onPunch={() => setClockedIn(!clockedIn)} /> : null}
         {activePage !== "overview" && activePage !== "fingerprint" && activePage !== "face" && !(role === "employee" && activePage !== "employees") && activePage !== "employees" ? <GenericModule role={role} page={activePage} query={search} /> : null}
         {role !== "employee" && activePage === "attendance" ? <AttendanceManagement role={role} query={search} /> : null}

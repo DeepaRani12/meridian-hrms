@@ -18,7 +18,15 @@ import {
   type FaceAttempt,
   type FaceAttendanceResult,
 } from "@/lib/api";
-import { eyeAspectRatio, loadFaceModels, sampleQuality } from "@/lib/face-recognition";
+import {
+  detectFaceDescriptorWithSsd,
+  descriptorToNumberArray,
+  eyeAspectRatio,
+  loadFaceModels,
+  loadSsdFaceModel,
+  sampleQuality,
+} from "@/lib/face-recognition";
+import { runOnce } from "@/lib/face-attendance-flow";
 
 type FaceDetection = import("@vladmandic/face-api").WithFaceLandmarks<
   import("@vladmandic/face-api").WithFaceDetection<object>
@@ -99,7 +107,11 @@ function CameraPanel({
           videoElement.srcObject = result;
           void videoElement
             .play()
-            .then(() => onCameraReady?.(true))
+            .then(() => {
+              if (!alive) return;
+              onCameraReady?.(true);
+              void loadSsdFaceModel().catch(() => undefined);
+            })
             .catch(() => {
               setCameraError(
                 "The camera opened but could not start video. Close the camera and try again.",
@@ -129,21 +141,44 @@ function CameraPanel({
     let alive = true;
     let frame = 0;
     let last = 0;
+    let lastDescriptorAttempt = 0;
     let busy = false;
+    let emptyFrames = 0;
     const loop = async (now: number) => {
       frame = requestAnimationFrame(loop);
       const video = videoRef.current;
       if (!video || video.readyState < 2 || !video.videoWidth || now - last < 180 || busy) return;
+      if (withDescriptors && now - lastDescriptorAttempt < 700) return;
       last = now;
+      if (withDescriptors) lastDescriptorAttempt = now;
       busy = true;
       try {
-        const detections = faceApiModule.detectAllFaces(
-          video,
-          new faceApiModule.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.4 }),
-        );
-        const found = withDescriptors
-          ? await detections.withFaceLandmarks().withFaceDescriptors()
-          : await detections.withFaceLandmarks();
+        let found: FaceFrame[];
+        if (withDescriptors) {
+          await loadSsdFaceModel();
+          found = await detectFaceDescriptorWithSsd(video);
+        } else {
+          found = await faceApiModule
+            .detectAllFaces(
+              video,
+              new faceApiModule.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.4 }),
+            )
+            .withFaceLandmarks();
+        }
+        if (!withDescriptors && found.length === 0) {
+          emptyFrames += 1;
+          if (emptyFrames >= 3 && (emptyFrames - 3) % 8 === 0) {
+            onDetection([], video);
+            await loadSsdFaceModel();
+            found = await faceApiModule
+              .detectAllFaces(
+                video,
+                new faceApiModule.SsdMobilenetv1Options({ minConfidence: 0.65 }),
+              )
+              .withFaceLandmarks();
+            if (found.length > 0) emptyFrames = 0;
+          }
+        } else emptyFrames = 0;
         if (!alive) return;
         const canvas = overlayRef.current;
         if (canvas) {
@@ -171,8 +206,8 @@ function CameraPanel({
           }
         }
         onDetection(found, video);
-      } catch {
-        /* Keep the live view available; the next frame retries detection. */
+      } catch (error) {
+        setCameraError(`Face detection could not finish: ${errorText(error)}`);
       } finally {
         busy = false;
       }
@@ -254,8 +289,19 @@ export function FaceRecognition({ user }: { user: ApiUser }) {
   );
   const [descriptor, setDescriptor] = useState<number[] | null>(null);
   const [livenessPassed, setLivenessPassed] = useState(false);
+  const [verificationBusy, setVerificationBusy] = useState(false);
   const [result, setResult] = useState<FaceAttendanceResult | null>(null);
   const blinkClosed = useRef(false);
+  const verificationLock = useRef(false);
+  const activeRef = useRef(false);
+  const tabRef = useRef(tab);
+  const challengeRequesting = useRef(false);
+  useEffect(() => {
+    activeRef.current = active;
+  }, [active]);
+  useEffect(() => {
+    tabRef.current = tab;
+  }, [tab]);
   useEffect(() => {
     let alive = true;
     loadFaceModels()
@@ -336,7 +382,7 @@ export function FaceRecognition({ user }: { user: ApiUser }) {
         setDescriptor(null);
         return;
       }
-      if ("descriptor" in face) setDescriptor(Array.from(face.descriptor));
+      if ("descriptor" in face) setDescriptor(descriptorToNumberArray(face.descriptor));
       if (challenge && !livenessPassed) {
         const points = face.landmarks.positions;
         if (challenge.type === "blink") {
@@ -355,6 +401,12 @@ export function FaceRecognition({ user }: { user: ApiUser }) {
         setMessage(
           livenessPassed ? "Liveness confirmed. Ready to verify." : faceNames[challenge.type],
         );
+      } else if (challenge && livenessPassed) {
+        setMessage(
+          "descriptor" in face
+            ? "Liveness passed. The face sample is ready; verify attendance."
+            : "Liveness passed. Hold still while your face is matched.",
+        );
       } else setMessage("One face detected. You are in the guide.");
     },
     [challenge, livenessPassed],
@@ -372,35 +424,64 @@ export function FaceRecognition({ user }: { user: ApiUser }) {
     },
     [active],
   );
+  const onAttendanceCameraReady = useCallback((ready: boolean) => {
+    setCameraReady(ready);
+    if (
+      !ready ||
+      !activeRef.current ||
+      tabRef.current !== "attendance" ||
+      challengeRequesting.current
+    )
+      return;
+    challengeRequesting.current = true;
+    setMessage("Camera ready. Requesting liveness challenge…");
+    void faceApi
+      .challenge()
+      .then((next) => {
+        if (!activeRef.current || tabRef.current !== "attendance") return;
+        setChallenge(next);
+        setMessage(faceNames[next.type]);
+      })
+      .catch((cause: unknown) => {
+        if (!activeRef.current) return;
+        setError(errorText(cause));
+        activeRef.current = false;
+        setActive(false);
+      })
+      .finally(() => {
+        challengeRequesting.current = false;
+      });
+  }, []);
   async function beginCheck() {
     setError("");
     setResult(null);
     setDescriptor(null);
+    setChallenge(null);
     setLivenessPassed(false);
     blinkClosed.current = false;
-    setMessage("Requesting a liveness challenge…");
-    try {
-      const next = await faceApi.challenge();
-      setChallenge(next);
-      setActive(true);
-      setMessage(faceNames[next.type]);
-    } catch (cause) {
-      setError(errorText(cause));
-      setMessage("Could not start a face check.");
-    }
+    activeRef.current = true;
+    setMessage("Starting camera…");
+    setActive(true);
   }
   async function verify() {
     if (!descriptor || !challenge || !livenessPassed) return;
-    try {
-      const response = await faceApi.verifyAttendance(descriptor, challenge.challengeId);
-      setResult(response);
-      setMessage(`Attendance ${response.action} recorded.`);
-      setActive(false);
-    } catch (cause) {
-      setError(errorText(cause));
-      setActive(false);
-      setChallenge(null);
-    }
+    await runOnce(verificationLock, async () => {
+      setVerificationBusy(true);
+      try {
+        const response = await faceApi.verifyAttendance(descriptor, challenge.challengeId);
+        setResult(response);
+        setMessage(`Attendance ${response.action} recorded.`);
+        activeRef.current = false;
+        setActive(false);
+      } catch (cause) {
+        setError(errorText(cause));
+        activeRef.current = false;
+        setActive(false);
+        setChallenge(null);
+      } finally {
+        setVerificationBusy(false);
+      }
+    });
   }
   async function capture() {
     if (!modelsReady || sampleBusy || samples.length >= 5) return;
@@ -427,25 +508,14 @@ export function FaceRecognition({ user }: { user: ApiUser }) {
           ),
         ]);
       }
-      const api = await loadFaceModels();
-      let found = await api
-        .detectAllFaces(
-          video,
-          new api.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.4 }),
-        )
-        .withFaceLandmarks()
-        .withFaceDescriptors();
-      if (found.length === 0) {
-        found = await api
-          .detectAllFaces(video, new api.SsdMobilenetv1Options({ minConfidence: 0.65 }))
-          .withFaceLandmarks()
-          .withFaceDescriptors();
-      }
+      await loadFaceModels();
+      await loadSsdFaceModel();
+      const found = await detectFaceDescriptorWithSsd(video);
       const quality = sampleQuality(found, video);
       if (quality) throw new Error(quality);
       const first = found[0];
       if (!first) throw new Error("No face detected. Center your face in the guide.");
-      setSamples((current) => [...current, Array.from(first.descriptor)]);
+      setSamples((current) => [...current, descriptorToNumberArray(first.descriptor)]);
       setMessage(
         samples.length < 4
           ? (views[samples.length + 1] ?? "Five samples ready. Save your enrollment.")
@@ -531,6 +601,7 @@ export function FaceRecognition({ user }: { user: ApiUser }) {
             className={`min-h-10 rounded-sm px-3 text-sm font-bold ${tab === id ? "bg-meridian-blue text-white" : "text-muted-foreground hover:bg-muted"}`}
             onClick={() => {
               setTab(id);
+              activeRef.current = false;
               setActive(false);
               setChallenge(null);
               setError("");
@@ -564,8 +635,13 @@ export function FaceRecognition({ user }: { user: ApiUser }) {
             <CameraPanel
               active={active}
               onDetection={onDetection}
-              onClose={() => setActive(false)}
-              withDescriptors={livenessPassed}
+              onClose={() => {
+                activeRef.current = false;
+                setActive(false);
+                setChallenge(null);
+              }}
+              withDescriptors={livenessPassed && !descriptor}
+              onCameraReady={onAttendanceCameraReady}
             />
             <p role="status" className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
               <span
@@ -575,12 +651,22 @@ export function FaceRecognition({ user }: { user: ApiUser }) {
             </p>
             {active ? (
               <div className="mt-4 flex flex-wrap gap-2">
-                <Button disabled={!livenessPassed || !descriptor} onClick={() => void verify()}>
-                  {livenessPassed ? "Verify attendance" : "Complete liveness step"}
+                <Button
+                  disabled={!livenessPassed || !descriptor || verificationBusy}
+                  onClick={() => void verify()}
+                >
+                  {verificationBusy
+                    ? "Recording attendance…"
+                    : livenessPassed && !descriptor
+                      ? "Preparing face match…"
+                      : livenessPassed
+                        ? "Verify attendance"
+                        : "Complete liveness step"}
                 </Button>
                 <Button
                   variant="outline"
                   onClick={() => {
+                    activeRef.current = false;
                     setActive(false);
                     setChallenge(null);
                   }}
@@ -593,7 +679,7 @@ export function FaceRecognition({ user }: { user: ApiUser }) {
                 {modelsReady ? (
                   <>
                     <ScanFace className="size-4" />
-                    Start face check
+                    {error ? "Try face check again" : "Start face check"}
                   </>
                 ) : (
                   <>
@@ -698,7 +784,10 @@ export function FaceRecognition({ user }: { user: ApiUser }) {
               <CameraPanel
                 active={active && tab === "enrollment"}
                 onDetection={onEnrollmentDetection}
-                onClose={() => setActive(false)}
+                onClose={() => {
+                  activeRef.current = false;
+                  setActive(false);
+                }}
                 onCameraReady={setCameraReady}
               />
               <p role="status" className="mt-3 text-sm text-muted-foreground">
