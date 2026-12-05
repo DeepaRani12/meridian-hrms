@@ -26,7 +26,7 @@ export type DemoAttendanceRecord = {
   date: string;
   checkIn: string;
   checkOut: string;
-  status: "Checked in · demo" | "Present · demo";
+  status: "Checked in · simulated" | "Present · simulated";
 };
 
 export type DemoScan = {
@@ -131,7 +131,7 @@ export const fingerprintSimulationAdapter: FingerprintSimulationAdapter = {
     if (openRecord) {
       return {
         scan: { ...scan, result: "Simulated check-out" },
-        attendance: { ...openRecord, checkOut: time, status: "Present · demo" },
+        attendance: { ...openRecord, checkOut: time, status: "Present · simulated" },
       };
     }
 
@@ -144,7 +144,7 @@ export const fingerprintSimulationAdapter: FingerprintSimulationAdapter = {
         date: today,
         checkIn: time,
         checkOut: "",
-        status: "Checked in · demo",
+        status: "Checked in · simulated",
         ...(employee.employeeId ? { employeeId: employee.employeeId } : {}),
         ...(employee.department ? { department: employee.department } : {}),
       },

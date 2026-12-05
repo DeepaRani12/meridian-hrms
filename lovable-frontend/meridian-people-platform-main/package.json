@@ -6,16 +6,19 @@
   "scripts": {
     "dev": "vite dev",
     "build": "vite build",
+    "build:render": "vite build --config vite.render.config.ts",
     "build:dev": "vite build --mode development",
     "preview": "vite preview",
     "lint": "eslint .",
     "format": "prettier --write .",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:e2e:phase62": "node e2e/phase62-workflow.mjs"
   },
   "overrides": {
     "rolldown": "1.2.1",
-    "shell-quote": ">=1.11.0"
+    "shell-quote": ">=1.11.0",
+    "cross-spawn": "^7.1.2"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.2.2",
@@ -50,7 +53,7 @@
     "@tanstack/react-router": "1.170.42",
     "@tanstack/react-start": "1.168.61",
     "@tanstack/router-plugin": "1.168.43",
-    "@vladmandic/face-api": "^1.7.15",
+    "@vladmandic/face-api": "1.7.15",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
@@ -89,6 +92,7 @@
     "globals": "^15.15.0",
     "jsdom": "^20.0.3",
     "nitro": "3.0.260603-beta",
+    "playwright-core": "^1.65.2",
     "prettier": "^3.7.3",
     "typescript": "^5.8.3",
     "typescript-eslint": "^8.73.0",

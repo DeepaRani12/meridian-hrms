@@ -1,0 +1,65 @@
+services:
+  - type: web
+    name: shashwat-hrms-test-api
+    runtime: node
+    branch: deployment-test
+    region: oregon
+    rootDir: server
+    plan: free
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: 24.22.1
+      - key: NODE_ENV
+        value: production
+      - key: DEPLOYMENT_ENV
+        value: render-test
+      - key: MONGO_URI
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: JWT_EXPIRES_IN
+        value: 1d
+      - key: CLIENT_URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: WEBAUTHN_RP_ID
+        sync: false
+      - key: WEBAUTHN_RP_NAME
+        value: Shashwat Hardware
+      - key: WEBAUTHN_ORIGINS
+        sync: false
+      - key: FACE_ENCRYPTION_KEY
+        sync: false
+      - key: FACE_RECOGNITION_ENABLED
+        value: "false"
+      - key: ATTENDANCE_TIMEZONE
+        value: Asia/Kolkata
+      - key: FACE_MATCH_THRESHOLD
+        value: "0.5"
+      - key: FACE_CONSENT_VERSION
+        value: 2026-12-01-v1
+      - key: FACE_CHECK_COOLDOWN_MINUTES
+        value: "5"
+      - key: CHALLENGE_TTL_SECONDS
+        value: "60"
+
+  - type: web
+    runtime: static
+    name: shashwat-hrms-test-web
+    branch: deployment-test
+    rootDir: lovable-frontend/meridian-people-platform-main
+    buildCommand: npm ci && npm run build:render
+    staticPublishPath: dist
+    envVars:
+      - key: NODE_VERSION
+        value: 24.22.1
+      - key: VITE_API_URL
+        sync: false
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html

@@ -11,8 +11,12 @@ const settings = {
   overtimeMinMinutesPerDay: 30,
   maxOvertimeHoursPerMonth: 60,
   halfDayDeductionFactor: 0.5,
+  missingAttendanceTreatment: 'unpaid',
+  deductionsProration: 'full_month',
+  isConfigured: true,
+  currency: 'INR',
 };
-const structure = { basic: 30000, hra: 12000, allowances: [{ name: 'Allowance', amount: 3000 }], deductions: [] };
+const structure = { basic: 30000, hra: 12000, professionalTax: 200, overtimeRatePerHour: 200, allowances: [{ name: 'Allowance', amount: 3000 }], deductions: [] };
 
 function novemberAttendance() {
   const rows = [];
@@ -37,16 +41,20 @@ describe('calculatePayroll money precision', () => {
         basic: 30000,
         hra: 12000,
         allowances: [{ name: 'Allowance', amount: 3000 }],
-        deductions: [{ name: 'PF', amount: 1800 }, { name: 'PT', amount: 200 }],
+        professionalTax: 200,
+        overtimeRatePerHour: 200,
+        deductions: [{ name: 'PF', amount: 1800 }],
       },
       attendance: novemberAttendance().filter((row) => !['2026-11-03', '2026-11-04'].includes(row.date)),
       settings,
+      approvedOvertimeMinutes: 600,
     });
 
-    expect(result.gross).toBe(45000);
+    expect(result.gross).toBe(47000);
+    // Exact 2.5 / 26 proration is rounded once to currency paise.
     expect(result._paise.lop).toBe(432692);
-    expect(result.overtimePay).toBe(2163.46);
-    expect(result.net).toBe(40836.54);
+    expect(result.overtimePay).toBe(2000);
+    expect(result.net).toBe(40673.08);
   });
 
   test('counts records explicitly marked absent as absent days', () => {
@@ -60,18 +68,55 @@ function calculate(attendance = novemberAttendance(), overrides = {}) {
 }
 
 describe('calculatePayroll attendance and overtime rules', () => {
-  test('ignores overtime below the daily threshold and counts exactly the threshold', () => {
+  test('requires explicit policy and salary values instead of inventing defaults', () => {
+    expect(calculatePayroll({ month: '2026-11', structure: { basic: 30000, hra: 0, allowances: [], deductions: [] }, settings })).toMatchObject({ skipped: true, reason: 'Professional tax must be explicitly configured, including an intentional zero' });
+    expect(calculatePayroll({ month: '2026-11', structure: { ...structure, overtimeRatePerHour: undefined }, settings })).toMatchObject({ skipped: true, reason: 'Overtime rate must be explicitly configured, including an intentional zero' });
+    expect(calculatePayroll({ month: '2026-11', structure, settings: { ...settings, isConfigured: false } })).toMatchObject({ skipped: true, reason: 'Payroll policy is not configured' });
+  });
+
+  test('blocks missing attendance inputs when policy requires reconciliation and counts approved paid leave', () => {
+    const missing = calculatePayroll({ month: '2026-11', structure, attendance: [], settings: { ...settings, missingAttendanceTreatment: 'block' } });
+    expect(missing.incomplete).toBe(true);
+    expect(missing.incompleteDates.length).toBeGreaterThan(0);
+    const leave = calculatePayroll({ month: '2026-11', structure, attendance: novemberAttendance(), settings, approvedLeave: [{ startDate: '2026-11-03', endDate: '2026-11-03', isPaid: true }] });
+    expect(leave.attendanceSummary.paidLeaveDays).toBe(1);
+    expect(leave.attendanceSummary.absentDays).toBe(1);
+  });
+
+  test('applies half-day paid and unpaid leave once and excludes calendar holidays', () => {
+    const attendance = [
+      { date: '2026-11-02', status: 'present', checkIn: new Date('2026-11-02T03:00:00Z'), checkOut: new Date('2026-11-02T11:00:00Z'), workingHours: 8 },
+      { date: '2026-11-03', status: 'absent' },
+    ];
+    const result = calculatePayroll({
+      month: '2026-11', structure, attendance, settings,
+      nonWorkingDates: ['2026-11-04'],
+      approvedLeave: [
+        { isPaid: true, dateBreakdown: [{ date: '2026-11-02', fraction: 0.5 }] },
+        { isPaid: false, dateBreakdown: [{ date: '2026-11-03', fraction: 0.5 }] },
+      ],
+    });
+    expect(result.attendanceSummary.paidLeaveDays).toBe(0.5);
+    expect(result.attendanceSummary.unpaidLeaveDays).toBe(0.5);
+    expect(result.attendanceSummary.presentDays).toBe(0.5);
+    expect(result.attendanceSummary.absentDays).toBe(22.5);
+    expect(result.attendanceSummary.eligibleWorkingDays).toBe(24);
+    expect(result.warnings).toContain('Attendance overlaps approved leave on 2026-11-02; payroll applied the approved leave fraction once');
+  });
+
+  test('counts only the manager-approved overtime minutes supplied to payroll', () => {
     const attendance = novemberAttendance();
-    attendance.find((row) => row.date === '2026-11-02').workingHours = 8 + 20 / 60;
-    attendance.find((row) => row.date === '2026-11-03').workingHours = 8.5;
-    const result = calculate(attendance);
+    attendance.find((row) => row.date === '2026-11-02').workingHours = 18;
+    const unapproved = calculate(attendance);
+    const result = calculate(attendance, { approvedOvertimeMinutes: 30 });
+    expect(unapproved.overtimeHours).toBe(0);
     expect(result.overtimeHours).toBe(0.5);
   });
 
   test('caps monthly overtime and pays no overtime when disabled', () => {
     const attendance = novemberAttendance();
     attendance.slice(0, 8).forEach((row) => { row.workingHours = 18; });
-    const capped = calculate(attendance);
+    const capped = calculate(attendance, { approvedOvertimeMinutes: 90 * 60 });
     expect(capped.overtimeHours).toBe(60);
     const disabled = calculate(attendance, { settings: { ...settings, overtimeEnabled: false } });
     expect(disabled.overtimeHours).toBe(0);
@@ -85,7 +130,7 @@ describe('calculatePayroll attendance and overtime rules', () => {
     row.checkOut = undefined;
     const result = calculate(attendance);
     expect(result.overtimeHours).toBe(0);
-    expect(result.warnings).toContain('Missing check-out on 2026-11-02; overtime ignored');
+    expect(result.warnings).toContain('Incomplete attendance punches on 2026-11-02; payroll needs reconciliation');
   });
 
   test('does not count weekly offs as absent or overtime days', () => {
@@ -106,7 +151,7 @@ describe('calculatePayroll attendance and overtime rules', () => {
   });
 
   test('clamps a negative net to zero with a warning', () => {
-    const result = calculate([], { structure: { basic: 1, hra: 0, allowances: [], deductions: [{ name: 'Deduction', amount: 100 }] } });
+    const result = calculate([], { structure: { basic: 1, hra: 0, professionalTax: 0, overtimeRatePerHour: 0, allowances: [], deductions: [{ name: 'Deduction', amount: 100 }] } });
     expect(result.net).toBe(0);
     expect(Number.isNaN(result.net)).toBe(false);
     expect(result.warnings).toContain('Net pay was below zero and has been clamped to zero');
@@ -131,7 +176,79 @@ describe('calculatePayroll attendance and overtime rules', () => {
   });
 
   test('sums fractional currency components without sub-paise drift', () => {
-    const result = calculate(novemberAttendance(), { structure: { basic: 0.1, hra: 0.2, allowances: [], deductions: [] } });
+    const result = calculate(novemberAttendance(), { structure: { basic: 0.1, hra: 0.2, professionalTax: 0, overtimeRatePerHour: 0, allowances: [], deductions: [] } });
     expect(result.gross).toBe(0.3);
+  });
+});
+
+function calculateLopExample({ gross = 104000, lopDays, denominator = 26, halfDayDeductionFactor = 0.5 }) {
+  const dates = novemberAttendance().map((item) => ({ ...item, status: 'present', workingHours: 8 }));
+  const wholeDays = Math.floor(lopDays);
+  for (let index = 0; index < wholeDays; index += 1) dates[index].status = 'absent';
+  const fraction = lopDays - wholeDays;
+  const approvedLeave = fraction > 0 ? [{ isPaid: false, dateBreakdown: [{ date: dates[wholeDays].date, fraction }] }] : [];
+  const result = calculatePayroll({
+    month: '2026-11',
+    structure: { basic: gross, hra: 0, professionalTax: 0, overtimeRatePerHour: 0, allowances: [], deductions: [] },
+    attendance: dates,
+    settings: { ...settings, fixedWorkingDays: denominator, halfDayDeductionFactor },
+    approvedLeave,
+  });
+  return result;
+}
+
+describe('LOP currency precision and reconciliation', () => {
+  test('calculates ₹104,000 divided by 26 for one LOP day exactly', () => {
+    const result = calculateLopExample({ lopDays: 1 });
+    expect(result._paise.lop).toBe(400000);
+    expect(result.deductions.find((item) => item.name === 'Loss of pay').amount).toBe(4000);
+    expect(result.net).toBe(100000);
+  });
+
+  test('supports fractional LOP days without an intermediate six-decimal ratio', () => {
+    const result = calculateLopExample({ lopDays: 0.25 });
+    expect(result._paise.lop).toBe(100000);
+    expect(result.deductions.find((item) => item.name === 'Loss of pay').amount).toBe(1000);
+    expect(result.net).toBe(103000);
+  });
+
+  test('applies the configured half-day LOP factor', () => {
+    const attendance = novemberAttendance().map((item) => ({ ...item, status: 'present', workingHours: 8 }));
+    attendance[0].status = 'half-day';
+    const result = calculatePayroll({ month: '2026-11', structure: { basic: 104000, hra: 0, professionalTax: 0, overtimeRatePerHour: 0, allowances: [], deductions: [] }, attendance, settings: { ...settings, fixedWorkingDays: 26, halfDayDeductionFactor: 0.5 } });
+    expect(result._paise.lop).toBe(200000);
+    expect(result.net).toBe(102000);
+  });
+
+  test('calculates multiple LOP days from the full salary and denominator', () => {
+    const result = calculateLopExample({ lopDays: 3 });
+    expect(result._paise.lop).toBe(1200000);
+    expect(result.net).toBe(92000);
+  });
+
+  test('uses a different configured denominator exactly', () => {
+    const result = calculateLopExample({ lopDays: 1, denominator: 30 });
+    expect(result._paise.lop).toBe(346667);
+    expect(result.deductions.find((item) => item.name === 'Loss of pay').amount).toBe(3466.67);
+  });
+
+  test('rounds once at the paise boundary using half-up rounding', () => {
+    const result = calculateLopExample({ gross: 0.05, lopDays: 1, denominator: 2 });
+    expect(result._paise.lop).toBe(3);
+    expect(result.net).toBe(0.02);
+  });
+
+  test.each([
+    { gross: 104000, lopDays: 1, denominator: 26 },
+    { gross: 104000, lopDays: 0.25, denominator: 26 },
+    { gross: 104000, lopDays: 1, denominator: 30 },
+    { gross: 0.05, lopDays: 1, denominator: 2 },
+  ])('reconciles rounded earnings, deductions and net pay for $lopDays LOP day(s)', ({ gross, lopDays, denominator }) => {
+    const result = calculateLopExample({ gross, lopDays, denominator });
+    const earningsPaise = result.earnings.reduce((sum, part) => sum + Math.round(part.amount * 100), 0);
+    const deductionsPaise = result.deductions.reduce((sum, part) => sum + Math.round(part.amount * 100), 0);
+    expect(result._paise.gross).toBe(earningsPaise);
+    expect(result._paise.totalDeductions).toBe(deductionsPaise);
+    expect(result._paise.net).toBe(Math.max(0, earningsPaise - deductionsPaise));
   });
 });

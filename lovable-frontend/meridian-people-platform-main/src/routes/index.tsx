@@ -4,7 +4,7 @@ import { useAuth } from "@/lib/auth-context";
 
 export const Route = createFileRoute("/")({
   ssr: false,
-  head: () => ({ meta: [{ title: "Meridian HRMS" }] }),
+  head: () => ({ meta: [{ title: "Shashwat Hardware | HRMS" }] }),
   component: ApplicationEntry,
 });
 
@@ -27,7 +27,7 @@ function ApplicationEntry() {
 
   return (
     <main className="grid min-h-dvh place-items-center bg-background p-6 text-center">
-      <p className="text-muted-foreground" role="status">Opening Meridian HRMS…</p>
+      <p className="text-muted-foreground" role="status">Opening Shashwat Hardware HRMS…</p>
     </main>
   );
 }

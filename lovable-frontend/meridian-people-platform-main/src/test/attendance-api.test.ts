@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { attendanceApi, TOKEN_KEY, type BackendAttendance } from "@/lib/api";
+import { attendanceApi, deviceApi, faceApi, TOKEN_KEY, type BackendAttendance } from "@/lib/api";
 
 afterEach(() => { localStorage.clear(); vi.unstubAllGlobals(); });
 
@@ -10,9 +10,9 @@ describe("attendance API helpers", () => {
     localStorage.setItem(TOKEN_KEY, "jwt");
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ items: [sample] }), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
-    await attendanceApi.list({ from: "2026-11-01", to: "2026-11-30", employee: "mongo-1", status: "present" });
+    await attendanceApi.list({ from: "2026-11-01", to: "2026-11-30", employee: "mongo-1", status: "present", method: "device" });
     const [url, options] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(url).toContain("/attendance?from=2026-11-01&to=2026-11-30&employee=mongo-1&status=present");
+    expect(url).toContain("/attendance?from=2026-11-01&to=2026-11-30&employee=mongo-1&status=present&method=device");
     expect(new Headers(options.headers).get("Authorization")).toBe("Bearer jwt");
   });
 
@@ -33,5 +33,41 @@ describe("attendance API helpers", () => {
     expect(JSON.parse(String((fetchMock.mock.calls[0]?.[1] as RequestInit).body))).toEqual(payload);
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ message: "Duplicate attendance" }), { status: 409 }));
     await expect(attendanceApi.createManual(payload)).rejects.toMatchObject({ status: 409, message: "Duplicate attendance" });
+  });
+
+  it("binds device challenge creation to the requested punch action", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ challengeId: "challenge", options: {}, action: "check-out", expiresAt: "2026-11-30T12:00:00Z" }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await deviceApi.attendanceOptions("check-out");
+    const [url, options] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toMatch(/\/attendance\/device\/options$/);
+    expect(JSON.parse(String(options.body))).toEqual({ action: "check-out" });
+  });
+
+  it("sends only consented model descriptors for the authenticated employee face enrollment", async () => {
+    localStorage.setItem(TOKEN_KEY, "jwt");
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ success: true, enrolled: true, enrolledAt: "2026-12-01T03:00:00Z", consentVersion: "v1", modelVersion: "model-v1" }), { status: 201 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const payload = { descriptors: Array.from({ length: 5 }, () => Array(128).fill(0.1)), consent: true as const, consentVersion: "v1", modelVersion: "model-v1" };
+    await faceApi.enroll(payload);
+    const [url, options] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toMatch(/\/face\/enroll$/);
+    expect(new Headers(options.headers).get("Authorization")).toBe("Bearer jwt");
+    expect(JSON.parse(String(options.body))).toEqual(payload);
+  });
+
+  it("sends action-bound face challenge and authenticated punch payload", async () => {
+    localStorage.setItem(TOKEN_KEY, "jwt");
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ challengeId: "507f1f77bcf86cd799439012", action: "check-out", type: "turn_left", expiresAt: "2026-12-01T03:00:00Z" }), { status: 201 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ success: true, action: "check-out", serverTimestamp: "2026-12-01T03:00:00Z", attendance: sample }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await faceApi.challenge("check-out");
+    const descriptor = Array(128).fill(0.2);
+    const location = { latitude: 12, longitude: 77, accuracy: 10 };
+    await faceApi.verifyAttendance({ descriptor, challengeId: "507f1f77bcf86cd799439012", action: "check-out", location });
+    expect(JSON.parse(String((fetchMock.mock.calls[0]?.[1] as RequestInit).body))).toEqual({ action: "check-out" });
+    expect(JSON.parse(String((fetchMock.mock.calls[1]?.[1] as RequestInit).body))).toEqual({ descriptor, challengeId: "507f1f77bcf86cd799439012", action: "check-out", location });
+    expect(new Headers((fetchMock.mock.calls[1]?.[1] as RequestInit).headers).get("Authorization")).toBe("Bearer jwt");
   });
 });

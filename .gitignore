@@ -33,6 +33,19 @@ Desktop.ini
 *.dump
 *.bson
 *.archive
+*.db
+*.sqlite
+*.sqlite3
+
+# Local-only uploaded files and generated storage
+uploads/
+storage/
+server/uploads/
+server/storage/
+
+# Browser automation output
+playwright-report/
+test-results/
 
 # Private keys and certificates
 *.pem

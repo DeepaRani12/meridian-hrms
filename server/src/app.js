@@ -3,15 +3,89 @@ import cors from "cors";
 import helmet from "helmet";
 import morgan from "morgan";
 import rateLimit from "express-rate-limit";
+import mongoose from 'mongoose';
 import { config } from "./config.js";
 import { auth, allow } from "./middleware/auth.js";
 import { errors, notFound } from "./middleware/errors.js";
-import * as authController from "./controllers/authController.js";
-import * as face from "./controllers/faceController.js";
-import * as hr from "./controllers/hrController.js";
+import * as authControllerModule from "./controllers/authController.js";
+import * as faceModule from "./controllers/faceController.js";
+import * as hrModule from "./controllers/hrController.js";
+import * as usersModule from "./controllers/userController.js";
+import * as devicesModule from "./controllers/deviceController.js";
+import * as locationsModule from "./controllers/locationController.js";
+import * as auditModule from "./controllers/auditController.js";
+import * as profileModule from "./controllers/profileController.js";
+import * as payrollModule from "./controllers/payrollController.js";
+import * as workforceModule from "./controllers/workforceController.js";
+import * as shiftsModule from "./controllers/shiftController.js";
+
+// Express 4 does not forward rejected async-handler promises to error middleware.
+const withAsyncErrors = (controller) => Object.fromEntries(Object.entries(controller).map(([name, handler]) => [name,
+  typeof handler === 'function' ? (req, res, next) => Promise.resolve().then(() => handler(req, res, next)).catch(next) : handler,
+]));
+const authController = withAsyncErrors(authControllerModule);
+const face = withAsyncErrors(faceModule);
+const hr = withAsyncErrors(hrModule);
+const users = withAsyncErrors(usersModule);
+const devices = withAsyncErrors(devicesModule);
+const locations = withAsyncErrors(locationsModule);
+const audit = withAsyncErrors(auditModule);
+const profile = withAsyncErrors(profileModule);
+const payroll = withAsyncErrors(payrollModule);
+const workforce = withAsyncErrors(workforceModule);
+const shifts = withAsyncErrors(shiftsModule);
 const app = express();
 app.use(helmet());
-app.use(cors());
+// Keep local development origins explicit and exact. Production origins must be
+// configured through CLIENT_URL/CORS_ORIGINS; wildcard credentialed CORS is not used.
+const isProduction = process.env.NODE_ENV === 'production';
+if (isProduction) {
+  let frontendOrigin;
+  try {
+    const parsed = new URL(config.clientUrl);
+    if (parsed.protocol !== 'https:' || parsed.origin !== config.clientUrl) throw new Error();
+    frontendOrigin = parsed.origin;
+  } catch {
+    throw new Error('Set CLIENT_URL to the exact HTTPS origin of the deployed frontend.');
+  }
+  if (config.allowedOrigins.some((origin) => origin !== frontendOrigin)) {
+    throw new Error('In this test deployment, CORS_ORIGINS must contain only CLIENT_URL.');
+  }
+  if (config.webauthnRpId !== new URL(frontendOrigin).hostname || config.webauthnOrigins.length !== 1 || config.webauthnOrigins[0] !== frontendOrigin) {
+    throw new Error('Set WebAuthn RP ID and origin to the deployed frontend hostname and HTTPS origin.');
+  }
+}
+const allowedOrigins = new Set(isProduction
+  ? [config.clientUrl]
+  : ['http://localhost:8080', 'http://127.0.0.1:8080', config.clientUrl, ...config.allowedOrigins].filter(Boolean));
+app.use(cors({
+  origin(origin, callback) {
+    // For a disallowed origin, omit CORS headers instead of raising an internal
+    // error. The browser will reject it, and the request guard below returns a
+    // safe 403 for non-preflight requests.
+    callback(null, Boolean(origin && allowedOrigins.has(origin)));
+  },
+  methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Authorization', 'Content-Type', 'X-File-Name'],
+  exposedHeaders: ['Content-Disposition'],
+  optionsSuccessStatus: 204,
+  preflightContinue: false,
+  maxAge: 600,
+}));
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (req.method !== 'OPTIONS' && origin && !allowedOrigins.has(origin)) {
+    return res.status(403).json({ message: 'Origin is not allowed' });
+  }
+  // cors() intentionally omits grant headers for an unknown origin and calls
+  // next(). Terminate that preflight here so JWT middleware never treats it as
+  // an unauthenticated API request. Without Access-Control-Allow-Origin the
+  // browser still rejects access to the actual response.
+  if (req.method === 'OPTIONS') {
+    return res.sendStatus(204);
+  }
+  return next();
+});
 app.use(express.json({ limit: "32kb" }));
 app.use(morgan("tiny"));
 const authLimiter = rateLimit({
@@ -21,20 +95,106 @@ const authLimiter = rateLimit({
   legacyHeaders: false,
   keyGenerator: (req) => req.user?.id || req.ip,
 });
-app.get("/api/health", (req, res) => res.json({ status: "ok" }));
+app.get("/api/health", (_req, res) => {
+  const connected = mongoose.connection.readyState === 1;
+  return res.status(connected ? 200 : 503).json({ status: connected ? 'ok' : 'unavailable', database: connected ? 'connected' : 'disconnected' });
+});
 app.post("/api/auth/login", authLimiter, authController.login);
 app.use("/api", auth);
+app.use("/api", (req, res, next) => {
+  if (req.user.mustChangePassword && !['/auth/me', '/auth/change-password'].includes(req.path)) {
+    return res.status(403).json({ message: 'Change your temporary password before continuing', code: 'PASSWORD_CHANGE_REQUIRED' });
+  }
+  return next();
+});
 app.get("/api/auth/me", authController.me);
 app.post("/api/auth/change-password", authController.changePassword);
+app.get('/api/profile/me', profile.getMyProfile);
+app.patch('/api/profile/me', profile.updateMyProfile);
 app.get("/api/employees", allow("admin", "hr"), hr.employees);
 app.post("/api/employees", allow("admin", "hr"), hr.createEmployee);
 app.patch("/api/employees/:id", allow("admin", "hr"), hr.updateEmployee);
-app.delete("/api/employees/:id", allow("admin"), hr.deleteEmployee);
+app.delete("/api/employees/:id", allow("admin", "hr"), hr.deleteEmployee);
+app.get("/api/users", allow("admin"), users.listUsers);
+app.patch("/api/users/:userId/role", allow("admin"), users.updateRole);
 app.get("/api/attendance", allow("admin", "hr"), hr.attendanceList);
 app.post("/api/attendance/manual", allow("admin", "hr"), hr.manualAttendance);
 app.get("/api/attendance/me", hr.myAttendance);
+app.post('/api/attendance/corrections', hr.createCorrection);
+app.get('/api/attendance/corrections/me', hr.listMyCorrections);
+app.get('/api/attendance/corrections', allow('admin', 'hr'), hr.listCorrections);
+app.post('/api/attendance/corrections/:correctionId/decision', allow('admin', 'hr'), hr.decideCorrection);
 app.get("/api/dashboard", allow("admin", "hr"), hr.dashboard);
-app.post("/api/face/enroll", face.enroll);
+app.post('/api/devices/webauthn/registration-options', devices.registrationOptions);
+app.post('/api/devices/webauthn/registration-verify', devices.verifyRegistration);
+app.get('/api/devices', devices.listDevices);
+app.get('/api/admin/devices', allow('admin'), devices.listAllDevices);
+app.delete('/api/devices/:deviceId', devices.revokeDevice);
+app.post('/api/devices/:deviceId/report-lost', devices.reportLostDevice);
+app.delete('/api/admin/devices/:employeeId/:deviceId', allow('admin'), devices.revokeEmployeeDevice);
+app.post('/api/attendance/device/options', authLimiter, devices.attendanceOptions);
+app.post('/api/attendance/device/verify', authLimiter, devices.verifyAttendance);
+app.get('/api/attendance/policy', locations.getPolicy);
+app.patch('/api/attendance/policy', allow('admin'), locations.updatePolicy);
+app.get('/api/locations', allow('admin', 'hr'), locations.listLocations);
+app.post('/api/locations', allow('admin'), locations.createLocation);
+app.patch('/api/locations/:locationId', allow('admin'), locations.updateLocation);
+app.delete('/api/locations/:locationId', allow('admin'), locations.deactivateLocation);
+app.get('/api/work-assignments', locations.listAssignments);
+app.post('/api/work-assignments', allow('admin', 'hr'), locations.createAssignment);
+app.get('/api/audit', allow('admin'), audit.listAuditEvents);
+app.get('/api/payroll/settings', allow('admin', 'hr'), payroll.getSettings);
+app.patch('/api/payroll/settings', allow('admin'), payroll.updateSettings);
+app.get('/api/salary-structures/me', allow('employee'), payroll.myStructures);
+app.get('/api/salary-structures', allow('admin', 'hr'), payroll.listStructures);
+app.post('/api/salary-structures', allow('admin'), payroll.createStructure);
+app.post('/api/payroll/preview', allow('admin', 'hr'), payroll.preview);
+app.post('/api/payroll/generate', allow('admin', 'hr'), payroll.generateRun);
+app.get('/api/payroll', allow('admin', 'hr'), payroll.listPayroll);
+app.post('/api/payroll/:payrollId/review', allow('admin', 'hr'), payroll.reviewPayroll);
+app.patch('/api/payroll/:payrollId/adjustments', allow('admin', 'hr'), payroll.adjustPayroll);
+app.post('/api/payroll/:month/finalize', allow('admin'), payroll.finalizeRun);
+app.post('/api/payroll/:payrollId/reverse', allow('admin'), payroll.reversePayroll);
+app.get('/api/payroll/:payrollId/revisions', allow('admin', 'hr'), payroll.payrollRevisions);
+app.get('/api/payroll/:payrollId/payslip', payroll.downloadPayslip);
+app.get('/api/payroll/me', allow('employee'), payroll.myPayslips);
+app.get('/api/leave/policy', allow('admin', 'hr', 'employee'), workforce.getLeavePolicy);
+app.patch('/api/leave/policy', allow('admin'), workforce.updateLeavePolicy);
+app.post('/api/leave/policy/approve', allow('admin'), workforce.approveLeavePolicy);
+app.post('/api/leave/attachments', allow('employee'), express.raw({ type: ['application/pdf', 'image/jpeg', 'image/png'], limit: '5mb' }), workforce.createLeaveAttachment);
+app.get('/api/leave/attachments/:attachmentId', workforce.downloadLeaveAttachment);
+app.get('/api/leave/calendar/days', allow('employee'), workforce.previewLeaveDays);
+app.get('/api/leave/balances/me', allow('employee'), workforce.myLeaveBalance);
+app.get('/api/leave/balances', allow('admin', 'hr'), workforce.listLeaveBalances);
+app.get('/api/leave/ledger/me', allow('employee'), workforce.myLeaveLedger);
+app.get('/api/leave/balances/:employeeId/ledger', allow('admin', 'hr'), workforce.employeeLeaveLedger);
+app.post('/api/leave/balances/:employeeId/adjustments', allow('admin'), workforce.adjustLeaveBalance);
+app.post('/api/leave/accruals', allow('admin'), workforce.runLeaveAccrual);
+app.post('/api/leave/requests', allow('employee'), workforce.createLeaveRequest);
+app.get('/api/leave/requests/me', allow('employee'), workforce.listMyLeave);
+app.post('/api/leave/requests/:requestId/cancel', allow('employee'), workforce.cancelMyLeave);
+app.get('/api/leave/requests', allow('admin', 'hr'), workforce.listLeave);
+app.post('/api/leave/requests/:requestId/decision', allow('admin', 'hr'), workforce.decideLeave);
+app.get('/api/leave/calendars', allow('admin', 'hr'), workforce.listHolidayCalendars);
+app.post('/api/leave/calendars', allow('admin'), workforce.createHolidayCalendar);
+app.patch('/api/leave/calendars/:calendarId', allow('admin'), workforce.updateHolidayCalendar);
+app.delete('/api/leave/calendars/:calendarId', allow('admin'), workforce.deactivateHolidayCalendar);
+app.get('/api/leave/holidays', allow('admin', 'hr'), workforce.listHolidays);
+app.post('/api/leave/holidays', allow('admin'), workforce.createHoliday);
+app.patch('/api/leave/holidays/:holidayId', allow('admin'), workforce.updateHoliday);
+app.delete('/api/leave/holidays/:holidayId', allow('admin'), workforce.deactivateHoliday);
+app.post('/api/overtime/requests', allow('employee'), workforce.createOvertimeRequest);
+app.get('/api/overtime/requests/me', allow('employee'), workforce.listMyOvertime);
+app.get('/api/overtime/requests', allow('admin', 'hr'), workforce.listOvertime);
+app.post('/api/overtime/requests/:requestId/decision', allow('admin', 'hr'), workforce.decideOvertime);
+app.get('/api/shifts/me', allow('employee'), shifts.myAssignments);
+app.get('/api/shifts', allow('admin', 'hr'), shifts.listShifts);
+app.post('/api/shifts', allow('admin', 'hr'), shifts.createShift);
+app.delete('/api/shifts/:shiftId', allow('admin', 'hr'), shifts.deactivateShift);
+app.get('/api/shift-assignments/me', allow('employee'), shifts.myAssignments);
+app.get('/api/shift-assignments', allow('admin', 'hr'), shifts.listAssignments);
+app.post('/api/shift-assignments', allow('admin', 'hr'), shifts.createAssignment);
+app.post("/api/face/enroll", authLimiter, face.enroll);
 app.delete("/api/face/enroll/me", face.removeMe);
 app.delete(
   "/api/face/enroll/:employeeId",

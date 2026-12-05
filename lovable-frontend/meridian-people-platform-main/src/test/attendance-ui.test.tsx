@@ -12,6 +12,7 @@ beforeEach(() => {
   localStorage.setItem(TOKEN_KEY, "test-token");
   fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = new URL(String(input));
+    if (url.pathname.endsWith("/attendance/policy")) return json({ policy: { isConfigured: true, timeZone: "Asia/Kolkata" } });
     if (url.pathname.endsWith("/employees")) return json({ items: [employee], total: 1, page: 1, pages: 1 });
     if (url.pathname.endsWith("/attendance/manual")) return json({ item: record }, 201);
     if (url.pathname.endsWith("/attendance/me")) return json({ items: [record] });
@@ -55,6 +56,7 @@ describe("attendance views", () => {
   it("shows duplicate response as an error and never shows success", async () => {
     fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
       const url = new URL(String(input));
+      if (url.pathname.endsWith("/attendance/policy")) return json({ policy: { isConfigured: true, timeZone: "Asia/Kolkata" } });
       if (url.pathname.endsWith("/employees")) return json({ items: [employee], total: 1, page: 1, pages: 1 });
       if (url.pathname.endsWith("/attendance/manual")) return json({ message: "Duplicate" }, 409);
       return json({ items: [record] });
@@ -70,7 +72,12 @@ describe("attendance views", () => {
   });
 
   it("shows employee's own endpoint history and handles error retry", async () => {
-    fetchMock.mockImplementationOnce(async () => json({ message: "Server unavailable" }, 503)).mockImplementationOnce(async () => json({ items: [record] }));
+    let failOnce = true;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith("/attendance/me") && failOnce) { failOnce = false; return json({ message: "Server unavailable" }, 503); }
+      return path.endsWith("/attendance/me") ? json({ items: [record] }) : json({ policy: { isConfigured: true, timeZone: "Asia/Kolkata" } });
+    });
     render(<EmployeeAttendanceHistory />);
     expect(await screen.findByRole("alert")).toHaveTextContent("Server unavailable");
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -82,7 +89,9 @@ describe("attendance views", () => {
     let resolveAttendance: ((response: Response) => void) | undefined;
     fetchMock.mockImplementation((input: RequestInfo | URL) => new URL(String(input)).pathname.endsWith("/employees")
       ? Promise.resolve(json({ items: [employee], total: 1, page: 1, pages: 1 }))
-      : new Promise<Response>((resolve) => { resolveAttendance = resolve; }));
+      : new URL(String(input)).pathname.endsWith("/attendance/policy")
+        ? Promise.resolve(json({ policy: { isConfigured: true, timeZone: "Asia/Kolkata" } }))
+        : new Promise<Response>((resolve) => { resolveAttendance = resolve; }));
     render(<AttendanceManagement role="admin" />);
     expect(screen.getByRole("status")).toHaveTextContent("Loading attendance");
     resolveAttendance?.(json({ items: [record] }));
@@ -112,5 +121,19 @@ describe("attendance views", () => {
     });
     render(<AttendanceManagement role="admin" />);
     expect(await screen.findByText(/API returned 500 records/)).toBeInTheDocument();
+  });
+
+  it('shows approved leave separately from punch records on the employee attendance page', async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith('/attendance/policy')) return json({ policy: { isConfigured: true, timeZone: 'Asia/Kolkata' } });
+      if (path.endsWith('/attendance/me')) return json({ items: [], approvedLeave: [{ date: '2026-12-03', leaveTypeCode: 'cl', leaveTypeName: 'Casual Leave', fraction: 0.5, isPaid: true }] });
+      return json({ items: [] });
+    });
+    render(<EmployeeAttendanceHistory />);
+    expect(await screen.findByText('Approved leave affecting your attendance')).toBeInTheDocument();
+    expect(screen.getByText('Casual Leave')).toBeInTheDocument();
+    expect(screen.getByText('Half day')).toBeInTheDocument();
+    expect(screen.getByText('Paid leave')).toBeInTheDocument();
   });
 });

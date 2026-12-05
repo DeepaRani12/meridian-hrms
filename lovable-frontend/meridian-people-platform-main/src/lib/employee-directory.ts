@@ -40,7 +40,7 @@ export function filterDirectoryEmployees(
 
 export function canManageEmployee(role: EmployeeRole, action: "view" | "create" | "edit" | "deactivate") {
   if (role === "employee") return false;
-  return action !== "deactivate" || role === "admin";
+  return true;
 }
 
 export function toDateInputValue(value?: string): string {

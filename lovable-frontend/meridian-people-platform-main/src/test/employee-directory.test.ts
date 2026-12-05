@@ -53,9 +53,9 @@ describe("employee directory permissions", () => {
     expect(canManageEmployee(role, "edit")).toBe(true);
   });
 
-  it("allows only admins to deactivate and gives employees no directory access", () => {
+  it("allows Admin and HR to deactivate and gives employees no directory access", () => {
     expect(canManageEmployee("admin", "deactivate")).toBe(true);
-    expect(canManageEmployee("hr", "deactivate")).toBe(false);
+    expect(canManageEmployee("hr", "deactivate")).toBe(true);
     for (const action of ["view", "create", "edit", "deactivate"] as const) {
       expect(canManageEmployee("employee", action)).toBe(false);
     }

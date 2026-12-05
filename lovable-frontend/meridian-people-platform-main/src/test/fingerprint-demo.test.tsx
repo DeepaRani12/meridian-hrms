@@ -41,7 +41,7 @@ let fetchMock: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   localStorage.setItem(TOKEN_KEY, "test-session-token");
-  useAuthMock.mockReturnValue({ user: employeeAccount, loading: false, login: vi.fn(), logout: vi.fn() });
+  useAuthMock.mockReturnValue({ user: employeeAccount, loading: false, login: vi.fn(), changePassword: vi.fn(), updateProfile: vi.fn(), logout: vi.fn() });
   fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input));
     if (url.pathname.endsWith("/employees")) return response({ items: directoryEmployees, total: directoryEmployees.length, page: 1, pages: 1 });
@@ -61,20 +61,22 @@ describe("fingerprint attendance demo identity and isolation", () => {
   it("shows the authenticated employee profile and scopes all actions and history to that identity", async () => {
     render(<FingerprintDemo />);
 
+    expect(screen.getByText("SIMULATION MODE — SIMULATED BIOMETRIC SCANNER")).toBeInTheDocument();
+    expect(screen.queryByText(/\bDEMO\b|Lovable|Meridian/i)).not.toBeInTheDocument();
     expect(await screen.findByText("My authenticated profile")).toBeInTheDocument();
     expect(screen.getByText("Sushma Nair")).toBeInTheDocument();
     expect(screen.getByText("EMP042")).toBeInTheDocument();
     expect(screen.getByText("Finance")).toBeInTheDocument();
     expect(screen.getByText("Analyst")).toBeInTheDocument();
     expect(screen.getByText("sushma@example.com")).toBeInTheDocument();
-    expect(screen.queryByLabelText("Attendance demo employee")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Attendance selected employee")).not.toBeInTheDocument();
     expect(screen.queryByText("Devika Rao")).not.toBeInTheDocument();
     expect(fetchMock).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("tab", { name: "Attendance scan" }));
     fireEvent.click(screen.getByRole("button", { name: "Simulate successful scan" }));
     expect(await screen.findByText(/Sushma Nair · EMP042 · Simulated check-in/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: "Demo history" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Simulation history" }));
     expect(await screen.findByText("My simulated attendance history")).toBeInTheDocument();
     expect(screen.getByText("Sushma Nair")).toBeInTheDocument();
     expect(screen.queryByText("Devika Rao")).not.toBeInTheDocument();
@@ -92,7 +94,7 @@ describe("fingerprint attendance demo identity and isolation", () => {
   });
 
   it("loads Admin employee choices from the real Employee Directory and excludes inactive and non-employee accounts", async () => {
-    useAuthMock.mockReturnValue({ user: adminAccount, loading: false, login: vi.fn(), logout: vi.fn() });
+    useAuthMock.mockReturnValue({ user: adminAccount, loading: false, login: vi.fn(), changePassword: vi.fn(), updateProfile: vi.fn(), logout: vi.fn() });
     render(<FingerprintDemo />);
 
     expect(await screen.findByText("Enrollment status monitoring")).toBeInTheDocument();
@@ -116,13 +118,13 @@ describe("fingerprint attendance demo identity and isolation", () => {
   });
 
   it("allows HR to choose a real employee but uses only demo operations", async () => {
-    useAuthMock.mockReturnValue({ user: { ...adminAccount, id: "mongo-hr-login", role: "hr", name: "HR Manager" }, loading: false, login: vi.fn(), logout: vi.fn() });
+    useAuthMock.mockReturnValue({ user: { ...adminAccount, id: "mongo-hr-login", role: "hr", name: "HR Manager" }, loading: false, login: vi.fn(), changePassword: vi.fn(), updateProfile: vi.fn(), logout: vi.fn() });
     render(<FingerprintDemo />);
 
     expect(await screen.findByText("Enrollment status monitoring")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "Attendance scan" }));
-    expect(await screen.findByLabelText("Attendance demo employee")).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("Attendance demo employee"), { target: { value: "mongo-devika" } });
+    expect(await screen.findByLabelText("Attendance selected employee")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Attendance selected employee"), { target: { value: "mongo-devika" } });
     fireEvent.click(screen.getByRole("button", { name: "Simulate failed scan" }));
     expect(await screen.findByText(/Devika Rao · EMP043 · Simulated scan rejected/)).toBeInTheDocument();
     expect(fetchMock.mock.calls.some(([input]) => new URL(String(input)).pathname.includes("/attendance"))).toBe(false);
@@ -151,7 +153,7 @@ describe("fingerprint attendance demo identity and isolation", () => {
     expect(first.scan.employeeName).toBe("Sushma Nair");
     expect(first.scan.employeeId).toBe("EMP042");
     expect(first.scan.result).toBe("Simulated check-in");
-    expect(first.attendance?.status).toBe("Checked in · demo");
+    expect(first.attendance?.status).toBe("Checked in · simulated");
 
     const second = await fingerprintSimulationAdapter.scanAttendance(selected, "success", [first.attendance!], new Date(2026, 10, 29, 18, 5));
     expect(second.scan.result).toBe("Simulated check-out");

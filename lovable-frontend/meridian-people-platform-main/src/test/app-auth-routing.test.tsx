@@ -87,4 +87,22 @@ describe("authenticated application routing", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
     expect(localStorage.getItem(TOKEN_KEY)).toBeNull();
   });
+
+  it("shows unavailable reports without fabricated report rows", async () => {
+    localStorage.setItem(TOKEN_KEY, "saved-token");
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/auth/me")) return new Response(JSON.stringify({ user: account }), { status: 200 });
+      if (url.endsWith("/dashboard")) return new Response(JSON.stringify({ totalEmployees: 0, activeEmployees: 0, presentToday: null, attendancePolicyConfigured: false, faceEnrolled: 0, failedAttemptsToday: 0, recent: [] }), { status: 200 });
+      if (url.endsWith("/attendance/policy")) return new Response(JSON.stringify({ policy: { isConfigured: false } }), { status: 200 });
+      return new Response(JSON.stringify({ message: "Not configured for this test" }), { status: 503 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await renderRouter("/workspace/admin/overview");
+
+    fireEvent.click(await screen.findByRole("link", { name: "Reports & analytics" }));
+    expect(await screen.findByRole("heading", { name: "Reports & analytics is not connected yet" })).toBeInTheDocument();
+    expect(screen.queryByText("Daily attendance report")).not.toBeInTheDocument();
+    expect(screen.queryByText("284")).not.toBeInTheDocument();
+  });
 });

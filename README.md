@@ -1,61 +1,66 @@
-# Meridian HRMS
+# Shashwat Hardware HRMS
 
-A greenfield MERN people operations app with JWT authentication, employee records, attendance tracking, and privacy-conscious face attendance. The frontend uses React 18, Vite, Tailwind, and `@vladmandic/face-api`; the API uses Express, Mongoose, and MongoDB.
+Shashwat Hardware HRMS uses the existing Express and MongoDB backend with a JWT-authenticated React/TanStack frontend. The original React application under `client/` is preserved and is not the active HRMS interface.
 
-## Setup
+## Project layout
 
-Requirements: Node.js 18 or newer and npm. Start a local MongoDB server, or run `docker compose up -d mongo` from this folder.
+- `server/` — Express API and Mongoose models.
+- `lovable-frontend/meridian-people-platform-main/` — TanStack Start frontend.
+- `client/` — original React frontend; retained and not changed by this integration.
 
-1. Copy `server/.env.example` to `server/.env`. Replace `JWT_SECRET` with a long random value and `FACE_ENCRYPTION_KEY` with 64 hexadecimal characters (32 random bytes). Example: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
-2. Copy `client/.env.example` to `client/.env` if the API is not at `http://localhost:5000/api`.
-3. Run `npm run install:all` from the repository root. The client postinstall copies the required face models into `client/public/models`.
-4. Run `npm run seed` to create sample users, then `npm run dev` to start the API and Vite client.
+## Local development
 
-Open http://localhost:5173. Seed credentials:
+Run MongoDB and configure `server/.env` from `server/.env.example`. Set a private random `JWT_SECRET` of at least 32 characters and a private 64-hex-character `FACE_ENCRYPTION_KEY`. Keep these values out of source control and logs. The default MongoDB database is `meridian_hrms`.
 
-| Role | Email | Password |
-|---|---|---|
-| Admin | admin@hrms.com | Admin@123 |
-| HR | hr@hrms.com | Hr@123456 |
-| Employee | aarav@hrms.com | Emp@12345 |
+Start the API from the `server/` directory:
 
-The seed also creates Diya Patel and Kabir Rao, both using `Emp@12345`. Change these demonstration passwords before exposing the app to a network.
-
-## Project structure
-
-```text
-server/src/{controllers,middleware,models,services}
-client/src/{components,context,hooks,pages,utils}
+```powershell
+npm run dev
 ```
 
-The seed creates admin, HR, and employee accounts. Employee creation returns a one-time temporary password. Employee deactivation is available to admins; HR can create and update employees. Attendance dates use the `Asia/Kolkata` business day.
+Set `VITE_API_URL=http://localhost:5000/api` in the React/TanStack frontend environment, then start the frontend from `lovable-frontend/meridian-people-platform-main/`:
 
-## API overview
+```powershell
+npm run dev -- --host 0.0.0.0 --port 8080
+```
 
-All endpoints except login and health require `Authorization: Bearer <token>`.
+The API allows the configured `CLIENT_URL` and `CORS_ORIGINS`; configure both for deployed origins. WebAuthn requires HTTPS in deployed environments. Localhost is suitable for local browser testing.
 
-| Method | Endpoint | Access |
-|---|---|---|
-| POST | `/api/auth/login` | Public |
-| GET | `/api/auth/me` | Signed in |
-| POST | `/api/auth/change-password` | Signed in |
-| GET/POST | `/api/employees` | Admin/HR |
-| PATCH/DELETE | `/api/employees/:employeeId` | Admin/HR (delete admin only) |
-| GET | `/api/attendance` | Admin/HR |
-| GET | `/api/attendance/me` | Employee |
-| POST | `/api/attendance/manual` | Admin/HR |
-| GET | `/api/dashboard` | Admin/HR |
-| POST | `/api/face/enroll` | Signed in (self) |
-| DELETE | `/api/face/enroll/me` | Signed in (self) |
-| DELETE | `/api/face/enroll/:employeeId` | Admin/HR |
-| GET | `/api/face/status/me` | Signed in |
-| GET | `/api/face/status` | Admin/HR |
-| POST | `/api/face/challenge` | Signed in |
-| POST | `/api/face/verify-attendance` | Signed in |
-| GET | `/api/face/attempts?page=1&limit=20` | Admin/HR |
+Do not run `server/src/seed.js` or the root `npm run seed` against `meridian_hrms`. The seed script creates synthetic accounts and sample records. The one-time Admin bootstrap has been removed; use the existing Admin account and the authenticated employee-creation workflow.
+
+## Current integration status
+
+| Area | Status |
+|---|---|
+| JWT login, current-user restore, password change and logout | Connected to Express |
+| Employee directory and employee account creation/edit/deactivation | Connected; HR and Admin access enforced by the API |
+| User listing and role changes | Admin API-backed |
+| Attendance list, employee history, manual entry and correction review | Connected; configured company timezone is required for date-sensitive operations |
+| Device authentication | WebAuthn API foundation exists; real platform authenticator and production-origin testing are still required |
+| Face enrollment | Existing browser descriptor enrollment remains; consent versioning and production model controls are incomplete |
+| Face attendance verification | Paused. `POST /api/face/verify-attendance` returns HTTP 503 until reviewed server-side matching and presentation-attack detection are available |
+| Fingerprint attendance | Explicitly simulated only; it does not read a fingerprint or write attendance |
+| Shifts, leave and overtime | API-backed foundations exist; leave accrual, holiday rules and full attendance integration remain incomplete |
+| Payroll | Configurable salary structures and draft preview exist; statutory rules, approval/finalization and payslip generation are not enabled |
+| Reports and notifications | Some operational summaries are API-backed; unsupported reports and notifications are marked unavailable |
+| Native Android/iOS apps | Not implemented |
+
+Unconfigured policies intentionally block the associated operation. Do not treat a successful build or unit test as a live integration test.
 
 ## Checks
 
-Run backend unit tests with `npm test`. Build the browser app with `npm run build --prefix client`.
+Run backend tests from `server/`:
 
-See [FACE_RECOGNITION.md](FACE_RECOGNITION.md) for enrollment, liveness, tuning, privacy, and troubleshooting guidance.
+```powershell
+npm test
+```
+
+Run frontend tests, type checking and production build from `lovable-frontend/meridian-people-platform-main/`:
+
+```powershell
+npm test
+npx tsc --noEmit
+npm run build
+```
+
+For end-to-end verification, use a dedicated, empty test database and test-only accounts. Do not point test workflows at `meridian_hrms`.

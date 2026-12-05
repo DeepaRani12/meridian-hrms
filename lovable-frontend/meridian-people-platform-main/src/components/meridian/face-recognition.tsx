@@ -1,857 +1,322 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  AlertCircle,
-  Camera,
-  Check,
-  LoaderCircle,
-  RefreshCw,
-  ScanFace,
-  ShieldCheck,
-  X,
-} from "lucide-react";
-import { Button } from "@/components/ui/button";
-import {
-  employeeApi,
-  faceApi,
-  type ApiUser,
-  type BackendEmployee,
-  type FaceAttempt,
-  type FaceAttendanceResult,
-} from "@/lib/api";
-import { eyeAspectRatio, loadFaceModels, sampleQuality } from "@/lib/face-recognition";
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertCircle, Camera, Check, LoaderCircle, RefreshCw, ScanFace, ShieldAlert, Trash2, X } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { faceApi, type ApiUser, type FaceAction, type FaceAttempt, type FaceChallenge, type FaceStatus, type FaceStatusEmployee } from '@/lib/api';
+import { captureFaceDescriptor, detectFace, eyeAspectRatio, loadFaceModels, sampleQuality } from '@/lib/face-recognition';
+import type { WithFaceDetection, WithFaceLandmarks } from '@vladmandic/face-api';
 
-type FaceDetection = import("@vladmandic/face-api").WithFaceLandmarks<
-  import("@vladmandic/face-api").WithFaceDetection<object>
->;
-type FaceFrame = FaceDetection | import("@vladmandic/face-api").WithFaceDescriptor<FaceDetection>;
-
-const views = [
-  "Look straight ahead",
-  "Turn slightly to your left",
-  "Turn slightly to your right",
-  "Tilt your chin slightly up",
-  "Tilt your chin slightly down",
-];
-const errorText = (cause: unknown) =>
-  cause instanceof Error ? cause.message : "The face request failed. Please try again.";
-const faceNames = {
-  blink: "Blink once",
-  turn_left: "Turn your head slightly left",
-  turn_right: "Turn your head slightly right",
+type DetectedFace = WithFaceLandmarks<WithFaceDetection<object>>;
+type FaceTab = 'attendance' | 'enrollment' | 'directory' | 'attempts';
+const FACE_VIEWS = ['Look straight ahead', 'Turn slightly left', 'Turn slightly right', 'Tilt your chin up slightly', 'Tilt your chin down slightly'];
+const ACTION_LABEL: Record<FaceAction, string> = { 'check-in': 'Punch In', 'check-out': 'Punch Out' };
+const CHALLENGE_LABEL: Record<FaceChallenge['type'], string> = {
+  blink: 'Blink once, then look straight ahead',
+  turn_left: 'Turn your head slightly left',
+  turn_right: 'Turn your head slightly right',
 };
+const explain = (error: unknown) => error instanceof Error ? error.message : 'The face request failed. Try again.';
+const isManager = (role: ApiUser['role']) => role === 'admin' || role === 'hr';
 
-function CameraPanel({
-  active,
-  onDetection,
-  onClose,
-  onCameraReady,
-  withDescriptors = false,
-}: {
+function CameraPanel({ active, videoRef, onFrame, onError, onReady, onClose }: {
   active: boolean;
-  onDetection: (found: FaceFrame[], video: HTMLVideoElement) => void;
+  videoRef: React.RefObject<HTMLVideoElement | null>;
+  onFrame: (faces: DetectedFace[], video: HTMLVideoElement) => void;
+  onError: (message: string) => void;
+  onReady: (ready: boolean) => void;
   onClose: () => void;
-  onCameraReady?: (ready: boolean) => void;
-  withDescriptors?: boolean;
 }) {
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const overlayRef = useRef<HTMLCanvasElement>(null);
-  const [cameraError, setCameraError] = useState("");
-  const [modelState, setModelState] = useState("Loading face models…");
-  const [faceApiModule, setFaceApiModule] = useState<typeof import("@vladmandic/face-api") | null>(
-    null,
-  );
   useEffect(() => {
-    let alive = true;
-    loadFaceModels()
-      .then((api) => {
-        if (alive) {
-          setFaceApiModule(api);
-          setModelState("");
-        }
-      })
-      .catch((error: unknown) => {
-        if (alive) setModelState(`Face models could not load: ${errorText(error)}`);
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
-  useEffect(() => {
-    if (!active) return;
+    if (!active) { onReady(false); return; }
+    let disposed = false;
     let stream: MediaStream | undefined;
-    let alive = true;
-    const videoElement = videoRef.current;
-    setCameraError("");
-    onCameraReady?.(false);
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraError("This browser does not support camera access.");
-      return;
-    }
-    navigator.mediaDevices
-      .getUserMedia({ video: { facingMode: "user" }, audio: false })
-      .then((result) => {
-        stream = result;
-        if (!alive) {
-          result.getTracks().forEach((track) => track.stop());
-          return;
-        }
-        if (videoElement) {
-          videoElement.srcObject = result;
-          void videoElement
-            .play()
-            .then(() => onCameraReady?.(true))
-            .catch(() => {
-              setCameraError(
-                "The camera opened but could not start video. Close the camera and try again.",
-              );
-            });
-        }
-      })
-      .catch((error: unknown) => {
-        const name = error instanceof DOMException ? error.name : "";
-        setCameraError(
-          name === "NotAllowedError"
-            ? "Camera permission was denied. Allow camera access in browser settings."
-            : name === "NotFoundError"
-              ? "No camera was found on this device."
-              : "Could not start camera. Check browser permissions and use HTTPS or localhost.",
-        );
-      });
-    return () => {
-      alive = false;
-      stream?.getTracks().forEach((track) => track.stop());
-      if (videoElement) videoElement.srcObject = null;
-      onCameraReady?.(false);
-    };
-  }, [active, onCameraReady]);
-  useEffect(() => {
-    if (!active || !faceApiModule) return;
-    let alive = true;
     let frame = 0;
-    let last = 0;
-    let busy = false;
-    const loop = async (now: number) => {
-      frame = requestAnimationFrame(loop);
-      const video = videoRef.current;
-      if (!video || video.readyState < 2 || !video.videoWidth || now - last < 180 || busy) return;
-      last = now;
-      busy = true;
+    let lastDetection = 0;
+    let detecting = false;
+    const start = async () => {
       try {
-        const detections = faceApiModule.detectAllFaces(
-          video,
-          new faceApiModule.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.4 }),
-        );
-        const found = withDescriptors
-          ? await detections.withFaceLandmarks().withFaceDescriptors()
-          : await detections.withFaceLandmarks();
-        if (!alive) return;
-        const canvas = overlayRef.current;
-        if (canvas) {
-          const width = video.clientWidth;
-          const height = video.clientHeight;
-          if (canvas.width !== width || canvas.height !== height) {
-            canvas.width = width;
-            canvas.height = height;
-          }
-          const context = canvas.getContext("2d");
-          const first = found[0];
-          if (context) {
-            context.clearRect(0, 0, width, height);
-            if (first) {
-              const box = first.detection.box;
-              context.strokeStyle = found.length === 1 ? "#3fb89c" : "#dc6670";
-              context.lineWidth = 3;
-              context.strokeRect(
-                (box.x / video.videoWidth) * width,
-                (box.y / video.videoHeight) * height,
-                (box.width / video.videoWidth) * width,
-                (box.height / video.videoHeight) * height,
-              );
-            }
-          }
+        if (!window.isSecureContext) throw new Error('Camera access requires HTTPS or localhost.');
+        if (!navigator.mediaDevices?.getUserMedia) throw new Error('This browser does not support camera access.');
+        await loadFaceModels();
+        if (disposed) return;
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: { facingMode: { ideal: 'user' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        });
+        const video = videoRef.current;
+        if (!video) throw new Error('Camera preview could not be opened.');
+        video.srcObject = stream;
+        await video.play();
+        if (disposed) return;
+        onReady(true);
+        const detectLoop = async (now: number) => {
+          frame = requestAnimationFrame(detectLoop);
+          const currentVideo = videoRef.current;
+          if (!currentVideo || currentVideo.readyState < 2 || now - lastDetection < 220 || detecting) return;
+          lastDetection = now;
+          detecting = true;
+          try {
+            const found = await detectFace(currentVideo);
+            if (!disposed) onFrame(found, currentVideo);
+          } catch (cause) {
+            if (!disposed) onError(`Face models could not process the camera: ${explain(cause)}`);
+          } finally { detecting = false; }
+        };
+        frame = requestAnimationFrame(detectLoop);
+      } catch (cause) {
+        if (!disposed) {
+          const name = cause instanceof DOMException ? cause.name : '';
+          onError(name === 'NotAllowedError'
+            ? 'Camera permission was denied. Allow camera access in browser settings and retry.'
+            : name === 'NotFoundError'
+              ? 'No camera was found on this device.'
+              : explain(cause));
+          onReady(false);
         }
-        onDetection(found, video);
-      } catch {
-        /* Keep the live view available; the next frame retries detection. */
-      } finally {
-        busy = false;
       }
     };
-    frame = requestAnimationFrame(loop);
+    void start();
     return () => {
-      alive = false;
+      disposed = true;
       cancelAnimationFrame(frame);
+      stream?.getTracks().forEach((track) => track.stop());
+      const video = videoRef.current;
+      if (video) video.srcObject = null;
+      onReady(false);
     };
-  }, [active, faceApiModule, onDetection, withDescriptors]);
-  return (
-    <div className="space-y-3">
-      <div className="relative mx-auto aspect-[4/3] w-full max-w-xl overflow-hidden rounded-md border border-border bg-slate-950">
-        <video
-          ref={videoRef}
-          data-face-camera="true"
-          muted
-          playsInline
-          className="absolute inset-0 size-full -scale-x-100 object-cover"
-        />
-        <canvas
-          ref={overlayRef}
-          className="pointer-events-none absolute inset-0 size-full -scale-x-100"
-        />
-        <div className="pointer-events-none absolute left-1/2 top-1/2 h-[65%] w-[52%] -translate-x-1/2 -translate-y-1/2 rounded-[48%] border-2 border-white/70" />
-        <span className="absolute left-3 top-3 rounded-sm bg-black/55 px-2 py-1 text-[10px] font-bold tracking-wider text-white">
-          LIVE CAMERA
-        </span>
-        {active && (
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Stop camera"
-            className="absolute right-3 top-3 rounded-sm bg-black/55 p-2 text-white"
-          >
-            <X className="size-4" />
-          </button>
-        )}
-        {!active && (
-          <div className="absolute inset-0 grid place-items-center bg-muted/60 text-sm text-muted-foreground">
-            Camera is off
-          </div>
-        )}
-      </div>
-      {modelState && (
-        <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
-          <LoaderCircle className="size-4 animate-spin" />
-          {modelState}
-        </p>
-      )}
-      {cameraError && (
-        <p role="alert" className="text-sm text-meridian-red">
-          {cameraError}
-        </p>
-      )}
-    </div>
-  );
+  }, [active, onError, onFrame, onReady, videoRef]);
+
+  return <div className="relative mx-auto aspect-[4/3] w-full max-w-xl overflow-hidden rounded-md border border-border bg-slate-950">
+    <video ref={videoRef} muted playsInline data-face-camera="true" className={`absolute inset-0 size-full object-cover ${active ? '-scale-x-100' : ''}`} />
+    <div className="pointer-events-none absolute left-1/2 top-1/2 h-[65%] w-[52%] -translate-x-1/2 -translate-y-1/2 rounded-[48%] border-2 border-white/70" />
+    {active ? <><span className="absolute left-3 top-3 rounded-sm bg-black/55 px-2 py-1 text-[10px] font-bold tracking-wider text-white">LIVE CAMERA · PROCESSED ON THIS DEVICE</span><Button type="button" variant="outline" size="icon" aria-label="Stop camera" className="absolute right-3 top-3" onClick={onClose}><X className="size-4" /></Button></> : <div className="absolute inset-0 grid place-items-center bg-black/55 text-sm text-white">Camera is off</div>}
+  </div>;
+}
+
+export function FaceAttendanceSummary() {
+  const [status, setStatus] = useState<FaceStatus | null>(null);
+  const [error, setError] = useState('');
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    let current = true;
+    setError('');
+    faceApi.statusMe().then((value) => { if (current) setStatus(value); })
+      .catch((cause: unknown) => { if (current) setError(explain(cause)); });
+    return () => { current = false; };
+  }, [retry]);
+  return <section className="rounded-md border border-border bg-card p-5">
+    <h2 className="font-bold">Face attendance</h2>
+    {error ? <div role="alert" className="mt-2 text-sm text-meridian-red">{error}<Button className="ml-2" size="sm" variant="outline" onClick={() => setRetry((value) => value + 1)}>Retry</Button></div>
+      : status?.available === false ? <p className="mt-2 text-sm text-muted-foreground">Basic face matching is disabled by company configuration.</p>
+        : <p className="mt-2 text-sm text-muted-foreground">{status?.enrolled ? 'Your face profile is active for basic 1:1 matching.' : 'Face enrollment is available from Face attendance.'} Browser gesture prompts do not provide server-verified anti-spoofing.</p>}
+  </section>;
 }
 
 export function FaceRecognition({ user }: { user: ApiUser }) {
-  const manager = user.role === "admin" || user.role === "hr";
-  const [tab, setTab] = useState<"attendance" | "enrollment" | "attempts">("attendance");
-  const [active, setActive] = useState(false);
+  const manager = isManager(user.role);
+  const [tab, setTab] = useState<FaceTab>(manager ? 'directory' : 'attendance');
+  const [status, setStatus] = useState<FaceStatus | null>(null);
+  const [directory, setDirectory] = useState<FaceStatusEmployee[]>([]);
+  const [managerAvailable, setManagerAvailable] = useState<boolean | null>(null);
+  const [attempts, setAttempts] = useState<FaceAttempt[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [retry, setRetry] = useState(0);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [cameraActive, setCameraActive] = useState(false);
   const [cameraReady, setCameraReady] = useState(false);
-  const [modelsReady, setModelsReady] = useState(false);
-  const [message, setMessage] = useState("Camera is off until you start a face check.");
-  const [error, setError] = useState("");
   const [consent, setConsent] = useState(false);
   const [samples, setSamples] = useState<number[][]>([]);
   const [sampleBusy, setSampleBusy] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [enrolled, setEnrolled] = useState<boolean | null>(null);
-  const [enrolledAt, setEnrolledAt] = useState<string | null>(null);
-  const [employees, setEmployees] = useState<BackendEmployee[]>([]);
-  const [selectedEmployee, setSelectedEmployee] = useState("");
-  const [attempts, setAttempts] = useState<FaceAttempt[]>([]);
-  const [challenge, setChallenge] = useState<Awaited<ReturnType<typeof faceApi.challenge>> | null>(
-    null,
-  );
-  const [descriptor, setDescriptor] = useState<number[] | null>(null);
-  const [livenessPassed, setLivenessPassed] = useState(false);
-  const [result, setResult] = useState<FaceAttendanceResult | null>(null);
+  const [challenge, setChallenge] = useState<FaceChallenge | null>(null);
+  const [action, setAction] = useState<FaceAction | null>(null);
+  const [gestureComplete, setGestureComplete] = useState(false);
+  const [gestureMessage, setGestureMessage] = useState('Choose Punch In or Punch Out to request a short-lived challenge.');
+  const [attendanceResult, setAttendanceResult] = useState<{ action: FaceAction; serverTimestamp: string; date: string; checkIn?: string; checkOut?: string; workingHours: number } | null>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
   const blinkClosed = useRef(false);
-  useEffect(() => {
-    let alive = true;
-    loadFaceModels()
-      .then(() => {
-        if (alive) setModelsReady(true);
-      })
-      .catch((cause: unknown) => {
-        if (alive) setError(`Face models could not load: ${errorText(cause)}`);
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
-  const loadEnrollment = useCallback(() => {
-    if (manager && selectedEmployee) {
-      faceApi
-        .statusList()
-        .then((response) => {
-          const record = response.items.find((item) => item.employeeId === selectedEmployee);
-          setEnrolled(record?.enrolled ?? false);
-          setEnrolledAt(record?.enrolledAt ?? null);
-        })
-        .catch((cause) => setError(errorText(cause)));
-    } else
-      faceApi
-        .statusMe()
-        .then((status) => {
-          setEnrolled(status.enrolled);
-          setEnrolledAt(status.enrolledAt);
-        })
-        .catch((cause) => setError(errorText(cause)));
-  }, [manager, selectedEmployee]);
-  useEffect(() => {
-    loadEnrollment();
-  }, [loadEnrollment]);
-  useEffect(() => {
-    if (!manager) return;
-    employeeApi
-      .list({ limit: 100 })
-      .then(({ items }) =>
-        setEmployees(items.filter((item) => item.isActive && item.role === "employee")),
-      )
-      .catch((cause) => setError(errorText(cause)));
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      if (manager) {
+        const [profiles, activity] = await Promise.all([faceApi.statusList(), faceApi.attempts(1, 20)]);
+        setDirectory(profiles.items);
+        setManagerAvailable(profiles.available);
+        setAttempts(activity.items);
+      } else setStatus(await faceApi.statusMe());
+    } catch (cause) { setError(explain(cause)); }
+    finally { setLoading(false); }
   }, [manager]);
-  useEffect(() => {
-    if (manager && !selectedEmployee && employees[0]?.employeeId)
-      setSelectedEmployee(employees[0].employeeId);
-  }, [employees, manager, selectedEmployee]);
-  useEffect(() => {
-    if (tab !== "attempts" || !manager) return;
-    faceApi
-      .attempts()
-      .then(({ items }) => setAttempts(items))
-      .catch((cause) => setError(errorText(cause)));
-  }, [manager, tab]);
-  const onDetection = useCallback(
-    (
-      found: Parameters<React.ComponentProps<typeof CameraPanel>["onDetection"]>[0],
-      video: HTMLVideoElement,
-    ) => {
-      if (found.length === 0) {
-        setMessage("No face detected. Center your face in the guide.");
-        setDescriptor(null);
-        return;
+  useEffect(() => { void load(); }, [load, retry]);
+
+  const stopCamera = useCallback(() => {
+    setCameraActive(false);
+    setCameraReady(false);
+  }, []);
+  const onCameraReady = useCallback((ready: boolean) => setCameraReady(ready), []);
+  const onCameraError = useCallback((message: string) => { setError(message); setCameraReady(false); }, []);
+  const onFrame = useCallback((found: DetectedFace[], video: HTMLVideoElement) => {
+    if (found.length === 0) { setGestureMessage('No face detected. Center your face in the guide.'); return; }
+    if (found.length !== 1) { setGestureMessage('More than one face detected. Make sure you are alone in frame.'); return; }
+    const quality = sampleQuality(found, video);
+    if (quality) { setGestureMessage(quality); return; }
+    if (!challenge || gestureComplete) {
+      setGestureMessage(challenge ? 'Gesture prompt completed. Capture one face sample to continue.' : 'One face detected.');
+      return;
+    }
+    const face = found[0]!;
+    let complete = false;
+    if (challenge.type === 'blink') {
+      const positions = face.landmarks.positions;
+      const ratio = (eyeAspectRatio(positions.slice(36, 42)) + eyeAspectRatio(positions.slice(42, 48))) / 2;
+      if (ratio < 0.19) blinkClosed.current = true;
+      complete = blinkClosed.current && ratio > 0.23;
+    } else {
+      const positions = face.landmarks.positions;
+      const left = positions[0]; const nose = positions[30]; const right = positions[16];
+      if (left && nose && right && right.x !== left.x) {
+        const ratio = (nose.x - left.x) / (right.x - left.x);
+        // The preview is mirrored for the employee; these thresholds follow the camera-space landmarks.
+        complete = challenge.type === 'turn_left' ? ratio < 0.39 : ratio > 0.61;
       }
-      if (found.length > 1) {
-        setMessage("More than one face detected. Make sure you are alone in frame.");
-        setDescriptor(null);
-        return;
-      }
-      const face = found[0];
-      if (!face) {
-        setDescriptor(null);
-        return;
-      }
-      if (face.detection.score < 0.5 || face.detection.box.width < video.videoWidth * 0.16) {
-        setMessage("Move closer, face the camera, and hold still.");
-        setDescriptor(null);
-        return;
-      }
-      if ("descriptor" in face) setDescriptor(Array.from(face.descriptor));
-      if (challenge && !livenessPassed) {
-        const points = face.landmarks.positions;
-        if (challenge.type === "blink") {
-          const ratio =
-            (eyeAspectRatio(points.slice(36, 42)) + eyeAspectRatio(points.slice(42, 48))) / 2;
-          if (ratio < 0.19) blinkClosed.current = true;
-          if (blinkClosed.current && ratio > 0.23) setLivenessPassed(true);
-        } else {
-          const turn = (points[30]!.x - points[0]!.x) / (points[16]!.x - points[0]!.x);
-          if (
-            (challenge.type === "turn_left" && turn < 0.39) ||
-            (challenge.type === "turn_right" && turn > 0.61)
-          )
-            setLivenessPassed(true);
-        }
-        setMessage(
-          livenessPassed ? "Liveness confirmed. Ready to verify." : faceNames[challenge.type],
+    }
+    if (complete) {
+      setGestureComplete(true);
+      setGestureMessage('Gesture prompt completed. Capture one face sample to continue. This is not server-verified liveness.');
+    } else setGestureMessage(CHALLENGE_LABEL[challenge.type]);
+  }, [challenge, gestureComplete]);
+
+  const onEnrollmentFrame = useCallback((found: DetectedFace[], video: HTMLVideoElement) => {
+    if (!found.length) setGestureMessage('No face detected. Center your face in the guide.');
+    else setGestureMessage(sampleQuality(found, video) || 'One face detected. Capture when ready.');
+  }, []);
+
+  function changeTab(next: FaceTab) {
+    stopCamera(); setChallenge(null); setAction(null); setGestureComplete(false); setSamples([]); setConsent(false); setError(''); setNotice(''); setTab(next);
+  }
+  async function beginAttendance(nextAction: FaceAction) {
+    if (!status?.available || !status.enrolled || busy) return;
+    setBusy(true); setError(''); setNotice(''); setAttendanceResult(null); setGestureComplete(false); setChallenge(null); setAction(null); blinkClosed.current = false;
+    try {
+      const next = await faceApi.challenge(nextAction);
+      setChallenge(next); setAction(nextAction); setGestureMessage(CHALLENGE_LABEL[next.type]); setCameraActive(true);
+    } catch (cause) { setError(explain(cause)); }
+    finally { setBusy(false); }
+  }
+  function cancelAttendance() {
+    stopCamera(); setChallenge(null); setAction(null); setGestureComplete(false); setGestureMessage('Challenge cancelled. Request a new one to continue.');
+  }
+  async function verifyAttendance() {
+    if (!gestureComplete || !challenge || !action || !videoRef.current || busy) return;
+    setBusy(true); setError(''); setNotice('');
+    try {
+      const captured = await captureFaceDescriptor(videoRef.current);
+      if (!captured.descriptor) throw new Error(captured.error || 'Could not capture a face sample. Try again.');
+      const location = await new Promise<{ latitude: number; longitude: number; accuracy: number }>((resolve, reject) => {
+        if (!navigator.geolocation) { reject(new Error('This device cannot provide location for attendance.')); return; }
+        navigator.geolocation.getCurrentPosition(
+          ({ coords }) => resolve({ latitude: coords.latitude, longitude: coords.longitude, accuracy: coords.accuracy }),
+          (cause) => reject(new Error(cause.code === cause.PERMISSION_DENIED ? 'Location permission was denied. Allow location access and retry.' : 'Could not determine your current location. Retry the attendance action.')),
+          { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 },
         );
-      } else setMessage("One face detected. You are in the guide.");
-    },
-    [challenge, livenessPassed],
-  );
-  const onEnrollmentDetection = useCallback(
-    (found: Parameters<React.ComponentProps<typeof CameraPanel>["onDetection"]>[0]) => {
-      if (!active) return;
-      const next =
-        found.length === 0
-          ? "No face detected. Center your face in the guide and improve lighting if needed."
-          : found.length > 1
-            ? "More than one face detected. Make sure you are alone in frame."
-            : "One face detected. Follow the pose prompt and capture when ready.";
-      setMessage((current) => (current === next ? current : next));
-    },
-    [active],
-  );
-  async function beginCheck() {
-    setError("");
-    setResult(null);
-    setDescriptor(null);
-    setLivenessPassed(false);
-    blinkClosed.current = false;
-    setMessage("Requesting a liveness challenge…");
-    try {
-      const next = await faceApi.challenge();
-      setChallenge(next);
-      setActive(true);
-      setMessage(faceNames[next.type]);
-    } catch (cause) {
-      setError(errorText(cause));
-      setMessage("Could not start a face check.");
-    }
+      });
+      const response = await faceApi.verifyAttendance({ descriptor: captured.descriptor, challengeId: challenge.challengeId, action, location });
+      setAttendanceResult({ action: response.action, serverTimestamp: response.serverTimestamp, date: response.attendance.date, ...(response.attendance.checkIn ? { checkIn: response.attendance.checkIn } : {}), ...(response.attendance.checkOut ? { checkOut: response.attendance.checkOut } : {}), workingHours: response.attendance.workingHours });
+      setNotice(`${ACTION_LABEL[response.action]} was recorded by the attendance service.`);
+      setGestureMessage('Attendance was confirmed by the backend.');
+      stopCamera(); setChallenge(null); setAction(null); setGestureComplete(false);
+      if (!manager) setStatus(await faceApi.statusMe());
+    } catch (cause) { setError(explain(cause)); stopCamera(); setChallenge(null); setAction(null); setGestureComplete(false); }
+    finally { setBusy(false); }
   }
-  async function verify() {
-    if (!descriptor || !challenge || !livenessPassed) return;
+  async function captureSample() {
+    if (!cameraReady || !videoRef.current || sampleBusy || samples.length >= 5) return;
+    setSampleBusy(true); setError('');
     try {
-      const response = await faceApi.verifyAttendance(descriptor, challenge.challengeId);
-      setResult(response);
-      setMessage(`Attendance ${response.action} recorded.`);
-      setActive(false);
-    } catch (cause) {
-      setError(errorText(cause));
-      setActive(false);
-      setChallenge(null);
-    }
-  }
-  async function capture() {
-    if (!modelsReady || sampleBusy || samples.length >= 5) return;
-    setSampleBusy(true);
-    setError("");
-    try {
-      const video = document.querySelector<HTMLVideoElement>("video[data-face-camera='true']");
-      if (!video) throw new Error("Camera preview is unavailable. Close the camera and reopen it.");
-      if (video.readyState < 2 || !video.videoWidth) {
-        await Promise.race([
-          new Promise<void>((resolve) =>
-            video.addEventListener("loadeddata", () => resolve(), { once: true }),
-          ),
-          new Promise<void>((_, reject) =>
-            window.setTimeout(
-              () =>
-                reject(
-                  new Error(
-                    "Camera is taking too long to start. Check browser permissions and try again.",
-                  ),
-                ),
-              10000,
-            ),
-          ),
-        ]);
-      }
-      const api = await loadFaceModels();
-      let found = await api
-        .detectAllFaces(
-          video,
-          new api.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.4 }),
-        )
-        .withFaceLandmarks()
-        .withFaceDescriptors();
-      if (found.length === 0) {
-        found = await api
-          .detectAllFaces(video, new api.SsdMobilenetv1Options({ minConfidence: 0.65 }))
-          .withFaceLandmarks()
-          .withFaceDescriptors();
-      }
-      const quality = sampleQuality(found, video);
-      if (quality) throw new Error(quality);
-      const first = found[0];
-      if (!first) throw new Error("No face detected. Center your face in the guide.");
-      setSamples((current) => [...current, Array.from(first.descriptor)]);
-      setMessage(
-        samples.length < 4
-          ? (views[samples.length + 1] ?? "Five samples ready. Save your enrollment.")
-          : "Five samples ready. Save your enrollment.",
-      );
-    } catch (cause) {
-      setError(errorText(cause));
-      setMessage(errorText(cause));
-    } finally {
-      setSampleBusy(false);
-    }
+      const result = await captureFaceDescriptor(videoRef.current);
+      if (!result.descriptor) throw new Error(result.error || 'Could not capture a face sample. Try again.');
+      setSamples((current) => [...current, result.descriptor!]);
+      setNotice(`Quality-checked sample ${samples.length + 1} of 5 captured in memory.`);
+      setGestureMessage(samples.length < 4 ? FACE_VIEWS[samples.length + 1]! : 'Five samples are ready to submit.');
+      if (samples.length === 4) stopCamera();
+    } catch (cause) { setError(explain(cause)); }
+    finally { setSampleBusy(false); }
   }
   async function saveEnrollment() {
-    if (!consent || samples.length !== 5 || saving) return;
-    setSaving(true);
-    setError("");
+    if (!consent || samples.length !== 5 || busy || !status?.available) return;
+    setBusy(true); setError(''); setNotice('');
     try {
-      const response = await faceApi.enroll(
-        samples,
-        true,
-        manager && selectedEmployee ? selectedEmployee : undefined,
-      );
-      setMessage(response.message);
-      setActive(false);
-      setSamples([]);
-      setConsent(false);
-      loadEnrollment();
-    } catch (cause) {
-      setError(errorText(cause));
-    } finally {
-      setSaving(false);
-    }
+      const response = await faceApi.enroll({ descriptors: samples, consent: true, consentVersion: status.currentConsentVersion, modelVersion: status.modelVersion });
+      setSamples([]); setConsent(false); stopCamera();
+      setNotice(`Enrollment was confirmed by the backend at ${new Date(response.enrolledAt).toLocaleString()}.`);
+      setStatus(await faceApi.statusMe());
+      setTab('attendance');
+    } catch (cause) { setError(explain(cause)); }
+    finally { setBusy(false); }
   }
-  async function removeEnrollment() {
+  async function deleteProfile(employeeId?: string, name?: string) {
+    if (!window.confirm(`Permanently delete ${name ? `${name}'s` : 'your'} encrypted face profile? This does not delete attendance history.`)) return;
+    setBusy(true); setError(''); setNotice('');
     try {
-      await faceApi.remove(manager && selectedEmployee ? selectedEmployee : undefined);
-      setEnrolled(false);
-      setEnrolledAt(null);
-      setMessage("Face enrollment reset.");
-    } catch (cause) {
-      setError(errorText(cause));
-    }
+      await faceApi.remove(employeeId);
+      setSamples([]); setConsent(false);
+      setNotice('Profile deletion and consent withdrawal were confirmed by the backend.');
+      await load();
+    } catch (cause) { setError(explain(cause)); }
+    finally { setBusy(false); }
   }
-  const statusLabel = useMemo(
-    () =>
-      enrolled === null ? "Checking enrollment…" : enrolled ? "Face enrolled" : "Not enrolled",
-    [enrolled],
-  );
-  const employeesForSelect = employees.filter((item) => item.employeeId);
-  const selectedName = employeesForSelect.find(
-    (employee) => employee.employeeId === selectedEmployee,
-  )?.name;
-  return (
-    <div className="space-y-5">
-      <section className="rounded-md border border-meridian-blue/20 bg-meridian-blue-soft/50 p-4">
-        <div className="flex items-start gap-3">
-          <ShieldCheck className="mt-0.5 size-5 shrink-0 text-meridian-blue" />
-          <div>
-            <p className="font-bold">Your camera stays on this device</p>
-            <p className="mt-1 text-sm text-muted-foreground">
-              The browser sends face descriptors for verification; camera frames are not uploaded.
-              Enrollment asks for your consent before saving descriptors.
-            </p>
-          </div>
-        </div>
-      </section>
-      <div
-        role="tablist"
-        aria-label="Face recognition"
-        className="flex flex-wrap gap-2 rounded-md border border-border bg-card p-2"
-      >
-        {(
-          [
-            ["attendance", "Mark attendance"],
-            ["enrollment", "Face enrollment"],
-            ...(manager ? [["attempts", "Verification attempts"]] : []),
-          ] as Array<[typeof tab, string]>
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            role="tab"
-            aria-selected={tab === id}
-            className={`min-h-10 rounded-sm px-3 text-sm font-bold ${tab === id ? "bg-meridian-blue text-white" : "text-muted-foreground hover:bg-muted"}`}
-            onClick={() => {
-              setTab(id);
-              setActive(false);
-              setChallenge(null);
-              setError("");
-            }}
-          >
-            {label}
-          </button>
-        ))}
+
+  const available = manager ? managerAvailable === true : status?.available === true;
+  const featureDisabled = manager ? managerAvailable === false : status?.available === false;
+  const enrollmentStatus = status?.status === 'active' ? 'Face enrollment is active.' : status?.status === 're-enrollment-required' ? 'A stored profile needs renewed consent or re-enrollment.' : 'No active face enrollment was found.';
+  if (loading) return <div role="status" className="rounded-md border border-border bg-card p-6 text-sm text-muted-foreground"><LoaderCircle className="mr-2 inline size-4 animate-spin" />Loading face attendance status…</div>;
+
+  return <div className="space-y-5">
+    <section className="rounded-md border border-meridian-amber/40 bg-meridian-amber/10 p-4">
+      <div className="flex items-start gap-3"><ShieldAlert className="mt-0.5 size-5 shrink-0 text-meridian-amber" /><div>
+        <p className="font-bold">Basic camera face matching · 1:1 against the signed-in employee</p>
+        <p className="mt-1 text-sm leading-6 text-muted-foreground">The browser’s blink/turn prompt is an interaction check only. The Express server does not receive or independently verify camera frames, so this is not presentation-attack detection and cannot guarantee resistance to replay or direct API calls. Use device authentication or an HR-approved exception when stronger assurance is required.</p>
+        <p className="mt-1 text-xs text-muted-foreground">Camera frames are processed locally and not uploaded. Only descriptors are sent; stored profiles are AES-256-GCM encrypted. Recognition uses the archived @vladmandic/face-api 1.7.15 package. Its code is MIT licensed; pretrained weight provenance/licensing has not been independently cleared for commercial use.</p>
+      </div></div>
+    </section>
+    {error && <div role="alert" className="flex items-start gap-2 rounded-md border border-meridian-red/30 bg-meridian-red/5 p-4 text-sm text-meridian-red"><AlertCircle className="mt-0.5 size-4 shrink-0" /><span className="flex-1">{error}</span><Button size="sm" variant="outline" onClick={() => setRetry((value) => value + 1)}>Retry</Button></div>}
+    {notice && <p role="status" className="rounded-sm bg-meridian-green/10 p-3 text-sm text-meridian-green">{notice}</p>}
+    {featureDisabled && <section role="alert" className="rounded-md border border-border bg-card p-6"><h2 className="font-bold">Basic face matching is disabled</h2><p className="mt-2 text-sm text-muted-foreground">An Admin has set FACE_RECOGNITION_ENABLED=false. Use device attendance or an HR-approved exception.</p></section>}
+
+    {manager ? <>
+      <div role="tablist" aria-label="Face management" className="flex gap-2 rounded-md border border-border bg-card p-2">
+        {(['directory', 'attempts'] as const).map((value) => <button key={value} role="tab" aria-selected={tab === value} className={`min-h-10 rounded-sm px-3 text-sm font-bold ${tab === value ? 'bg-meridian-blue text-white' : 'text-muted-foreground hover:bg-muted'}`} onClick={() => changeTab(value)}>{value === 'directory' ? 'Enrollment status' : 'Verification attempts'}</button>)}
       </div>
-      {error && (
-        <div
-          role="alert"
-          className="flex items-start gap-2 rounded-md border border-meridian-red/30 bg-meridian-red/5 p-4 text-sm text-meridian-red"
-        >
-          <AlertCircle className="mt-0.5 size-4 shrink-0" />
-          {error}
-        </div>
-      )}
-      {tab === "attendance" && (
-        <div className="grid gap-5 xl:grid-cols-[minmax(0,1.15fr)_minmax(300px,0.85fr)]">
-          <section className="rounded-md border border-border bg-card p-5">
-            <div className="mb-4 flex items-center gap-3">
-              <ScanFace className="size-5 text-meridian-blue" />
-              <div>
-                <h2 className="font-bold">Face verification</h2>
-                <p className="text-sm text-muted-foreground">
-                  Liveness check before recording a real attendance action.
-                </p>
-              </div>
-            </div>
-            <CameraPanel
-              active={active}
-              onDetection={onDetection}
-              onClose={() => setActive(false)}
-              withDescriptors={livenessPassed}
-            />
-            <p role="status" className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
-              <span
-                className={`size-2 rounded-full ${livenessPassed ? "bg-meridian-green" : active ? "animate-pulse bg-meridian-teal" : "bg-muted-foreground/50"}`}
-              />
-              {message}
-            </p>
-            {active ? (
-              <div className="mt-4 flex flex-wrap gap-2">
-                <Button disabled={!livenessPassed || !descriptor} onClick={() => void verify()}>
-                  {livenessPassed ? "Verify attendance" : "Complete liveness step"}
-                </Button>
-                <Button
-                  variant="outline"
-                  onClick={() => {
-                    setActive(false);
-                    setChallenge(null);
-                  }}
-                >
-                  Cancel
-                </Button>
-              </div>
-            ) : (
-              <Button className="mt-4" disabled={!modelsReady} onClick={() => void beginCheck()}>
-                {modelsReady ? (
-                  <>
-                    <ScanFace className="size-4" />
-                    Start face check
-                  </>
-                ) : (
-                  <>
-                    <LoaderCircle className="size-4 animate-spin" />
-                    Loading face models…
-                  </>
-                )}
-              </Button>
-            )}
-          </section>
-          <section className="rounded-md border border-border bg-card p-5">
-            <h2 className="font-bold">Enrollment status</h2>
-            <p className="mt-1 text-sm text-muted-foreground">{statusLabel}</p>
-            {enrolledAt && (
-              <p className="mt-3 text-xs text-muted-foreground">
-                Enrolled {new Date(enrolledAt).toLocaleString()}
-              </p>
-            )}
-            {result && (
-              <div
-                role="status"
-                className="mt-5 rounded-sm border border-meridian-green/30 bg-meridian-green/5 p-4"
-              >
-                <p className="flex items-center gap-2 font-bold text-meridian-green">
-                  <Check className="size-4" />
-                  {result.action === "check-in" ? "You’re checked in" : "You’re checked out"}
-                </p>
-                <p className="mt-2 text-sm">Attendance {result.action} recorded.</p>
-                <dl className="mt-3 grid grid-cols-2 gap-3 text-xs">
-                  <div>
-                    <dt className="text-muted-foreground">Date</dt>
-                    <dd className="mt-1 font-semibold">{result.attendance.date}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-muted-foreground">Status</dt>
-                    <dd className="mt-1 font-semibold capitalize">{result.attendance.status}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-muted-foreground">Check-in</dt>
-                    <dd className="mt-1 font-semibold">
-                      {result.attendance.checkIn
-                        ? new Date(result.attendance.checkIn).toLocaleTimeString()
-                        : "—"}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-muted-foreground">Check-out</dt>
-                    <dd className="mt-1 font-semibold">
-                      {result.attendance.checkOut
-                        ? new Date(result.attendance.checkOut).toLocaleTimeString()
-                        : "In progress"}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-muted-foreground">Working hours</dt>
-                    <dd className="mt-1 font-semibold">
-                      {result.attendance.workingHours.toFixed(2)}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-muted-foreground">Match distance</dt>
-                    <dd className="mt-1 font-semibold">{result.distance.toFixed(3)}</dd>
-                  </div>
-                </dl>
-              </div>
-            )}
-            {enrolled === false && (
-              <Button variant="outline" className="mt-4" onClick={() => setTab("enrollment")}>
-                Set up face enrollment
-              </Button>
-            )}
-          </section>
-        </div>
-      )}
-      {tab === "enrollment" && (
-        <section className="rounded-md border border-border bg-card p-5">
-          <div className="mb-5">
-            <h2 className="font-bold">Register your face</h2>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Five views improve matching across ordinary changes in angle and lighting.
-            </p>
-          </div>
-          {manager && (
-            <label className="mb-4 grid max-w-md gap-2 text-sm font-bold">
-              Employee
-              <select
-                className="meridian-input"
-                value={selectedEmployee}
-                onChange={(event) => setSelectedEmployee(event.target.value)}
-              >
-                <option value="">Select an employee</option>
-                {employeesForSelect.map((employee) => (
-                  <option key={employee._id} value={employee.employeeId}>
-                    {employee.name} · {employee.employeeId}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          <div className="grid gap-5 lg:grid-cols-[minmax(0,1.15fr)_minmax(280px,0.85fr)]">
-            <div>
-              <CameraPanel
-                active={active && tab === "enrollment"}
-                onDetection={onEnrollmentDetection}
-                onClose={() => setActive(false)}
-                onCameraReady={setCameraReady}
-              />
-              <p role="status" className="mt-3 text-sm text-muted-foreground">
-                {message}
-              </p>
-            </div>
-            <div className="space-y-4">
-              <div className="rounded-sm border border-border bg-muted/40 p-4">
-                <p className="font-bold">
-                  {active
-                    ? (views[samples.length] ?? "All five views captured")
-                    : "Your face descriptor"}
-                </p>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  Consent is required. Only numeric descriptors are sent to Meridian; camera images
-                  stay in the browser.
-                </p>
-              </div>
-              {!consent && (
-                <label className="flex items-start gap-3 rounded-sm border border-border p-4 text-sm">
-                  <input
-                    type="checkbox"
-                    className="mt-1 accent-[var(--meridian-blue)]"
-                    checked={consent}
-                    onChange={(event) => setConsent(event.target.checked)}
-                  />
-                  <span>
-                    {manager
-                      ? `The selected employee${selectedName ? `, ${selectedName},` : ""} has read this and explicitly consents to use their face descriptor for attendance verification.`
-                      : "I explicitly consent to use my face descriptor for attendance verification."}
-                  </span>
-                </label>
-              )}
-              {!active && consent && samples.length < 5 && (
-                <Button
-                  disabled={!modelsReady || (manager && !selectedEmployee)}
-                  onClick={() => {
-                    setError("");
-                    setActive(true);
-                    setMessage(views[samples.length] ?? views[0] ?? "Look at the camera");
-                  }}
-                >
-                  {modelsReady ? (
-                    <>
-                      <Camera className="size-4" />
-                      Start camera
-                    </>
-                  ) : (
-                    <>
-                      <LoaderCircle className="size-4 animate-spin" />
-                      Loading models…
-                    </>
-                  )}
-                </Button>
-              )}
-              {active && samples.length < 5 && (
-                <Button disabled={sampleBusy || !cameraReady} onClick={() => void capture()}>
-                  {sampleBusy || !cameraReady ? (
-                    <LoaderCircle className="size-4 animate-spin" />
-                  ) : (
-                    <Camera className="size-4" />
-                  )}
-                  {sampleBusy
-                    ? "Checking sample…"
-                    : !cameraReady
-                      ? "Starting camera…"
-                      : `Capture sample ${samples.length + 1} of 5`}
-                </Button>
-              )}
-              <div className="space-y-2">
-                {views.map((view, index) => (
-                  <div key={view} className="flex items-center gap-2 text-sm">
-                    <span
-                      className={`grid size-6 place-items-center rounded-full ${index < samples.length ? "bg-meridian-green/10 text-meridian-green" : "bg-muted text-muted-foreground"}`}
-                    >
-                      {index < samples.length ? <Check className="size-3.5" /> : index + 1}
-                    </span>
-                    {view}
-                  </div>
-                ))}
-              </div>
-              {samples.length === 5 && (
-                <div className="flex flex-wrap gap-2">
-                  <Button disabled={saving || !consent} onClick={() => void saveEnrollment()}>
-                    {saving ? "Saving…" : "Save enrollment"}
-                  </Button>
-                  <Button
-                    variant="outline"
-                    onClick={() => {
-                      setSamples([]);
-                      setMessage(views[0] ?? "Look straight ahead");
-                    }}
-                  >
-                    Retake samples
-                  </Button>
-                </div>
-              )}
-              {enrolled && (
-                <Button variant="outline" onClick={() => void removeEnrollment()}>
-                  <RefreshCw className="size-4" />
-                  Reset face enrollment
-                </Button>
-              )}
-            </div>
-          </div>
+      {tab === 'directory' && <section className="rounded-md border border-border bg-card p-5"><div className="flex items-start justify-between gap-3"><div><h2 className="font-bold">Employee face enrollment status</h2><p className="mt-1 text-sm text-muted-foreground">Status only; employees enroll themselves. Representations are never returned.</p></div><Button size="sm" variant="outline" disabled={loading || busy} onClick={() => void load()}><RefreshCw className="size-4" />Refresh</Button></div>{directory.length === 0 ? <p className="mt-4 text-sm text-muted-foreground">No employee accounts are available.</p> : <ul className="mt-4 divide-y divide-border">{directory.map((item) => <li key={item._id} className="flex flex-wrap items-center gap-3 py-3"><div className="min-w-0 flex-1"><p className="font-semibold">{item.name} · {item.employeeId || 'Employee ID unavailable'}</p><p className="text-xs text-muted-foreground">{item.status === 'active' ? `Enrolled ${item.enrolledAt ? new Date(item.enrolledAt).toLocaleString() : ''}` : item.status === 're-enrollment-required' ? 'Stored profile requires re-enrollment' : item.status === 'unavailable' ? 'Face matching disabled' : 'Not enrolled'} · Account {item.isActive ? 'active' : 'inactive'}</p></div>{item.storedEnrollment && item.employeeId && <Button size="sm" variant="outline" disabled={busy} onClick={() => void deleteProfile(item.employeeId, item.name)}><Trash2 className="size-4" />Delete profile</Button>}</li>)}</ul>}</section>}
+      {tab === 'attempts' && <section className="overflow-hidden rounded-md border border-border bg-card"><div className="border-b border-border px-5 py-4"><h2 className="font-bold">Face verification attempts</h2><p className="mt-1 text-sm text-muted-foreground">Operational details only; no descriptor, similarity score, IP address or image is displayed.</p></div>{attempts.length ? <div className="overflow-x-auto"><table className="meridian-table min-w-[620px]"><thead><tr><th>EMPLOYEE</th><th>TIME</th><th>RESULT</th><th>DETAIL</th></tr></thead><tbody>{attempts.map((item) => <tr key={item._id}><td>{item.employee?.name ?? 'Employee'}{item.employee?.employeeId ? ` · ${item.employee.employeeId}` : ''}</td><td>{new Date(item.createdAt).toLocaleString()}</td><td>{item.success ? 'Matched' : 'Rejected'}</td><td>{item.reason || '—'}</td></tr>)}</tbody></table></div> : <p className="p-8 text-center text-sm text-muted-foreground">No face verification attempts are recorded.</p>}</section>}
+    </> : <>
+      <div role="tablist" aria-label="Face attendance sections" className="flex gap-2 rounded-md border border-border bg-card p-2">
+        {(['attendance', 'enrollment'] as const).map((value) => <button key={value} role="tab" aria-selected={tab === value} className={`min-h-10 rounded-sm px-3 text-sm font-bold ${tab === value ? 'bg-meridian-blue text-white' : 'text-muted-foreground hover:bg-muted'}`} onClick={() => changeTab(value)}>{value === 'attendance' ? 'Punch In / Punch Out' : 'Face enrollment'}</button>)}
+      </div>
+      {tab === 'attendance' && <div className="grid gap-5 xl:grid-cols-[minmax(0,1.15fr)_minmax(300px,0.85fr)]">
+        <section className="rounded-md border border-border bg-card p-5"><div className="mb-4 flex items-center gap-3"><ScanFace className="size-5 text-meridian-blue" /><div><h2 className="font-bold">Face attendance</h2><p className="text-sm text-muted-foreground">Identity is bound to your authenticated account; the backend checks the one-time challenge, match, attendance state and location policy.</p></div></div>
+          <CameraPanel active={cameraActive} videoRef={videoRef} onFrame={onFrame} onError={onCameraError} onReady={onCameraReady} onClose={cancelAttendance} />
+          <p role="status" className="mt-3 text-sm text-muted-foreground">{gestureMessage}</p>
+          {cameraActive ? <div className="mt-4 flex flex-wrap gap-2"><Button disabled={!cameraReady || !gestureComplete || busy} onClick={() => void verifyAttendance()}>{busy ? <LoaderCircle className="size-4 animate-spin" /> : <Camera className="size-4" />}Capture face and verify {action ? ACTION_LABEL[action] : ''}</Button><Button variant="outline" disabled={busy} onClick={cancelAttendance}>Cancel</Button></div>
+            : <div className="mt-4 flex flex-wrap gap-2"><Button disabled={!available || !status?.enrolled || busy} onClick={() => void beginAttendance('check-in')}><Check className="size-4" />Punch In</Button><Button disabled={!available || !status?.enrolled || busy} variant="outline" onClick={() => void beginAttendance('check-out')}><Check className="size-4" />Punch Out</Button></div>}
+          {attendanceResult && <div className="mt-5 rounded-sm border border-meridian-green/30 bg-meridian-green/5 p-4"><p className="font-bold text-meridian-green">{ACTION_LABEL[attendanceResult.action]} recorded by the server</p><dl className="mt-3 grid grid-cols-2 gap-3 text-xs"><div><dt className="text-muted-foreground">Attendance date</dt><dd className="mt-1 font-semibold">{attendanceResult.date}</dd></div><div><dt className="text-muted-foreground">Server time</dt><dd className="mt-1 font-semibold">{new Date(attendanceResult.serverTimestamp).toLocaleString()}</dd></div><div><dt className="text-muted-foreground">Check-in</dt><dd className="mt-1 font-semibold">{attendanceResult.checkIn ? new Date(attendanceResult.checkIn).toLocaleTimeString() : '—'}</dd></div><div><dt className="text-muted-foreground">Check-out</dt><dd className="mt-1 font-semibold">{attendanceResult.checkOut ? new Date(attendanceResult.checkOut).toLocaleTimeString() : 'In progress'}</dd></div><div><dt className="text-muted-foreground">Working hours</dt><dd className="mt-1 font-semibold">{attendanceResult.workingHours.toFixed(2)}</dd></div></dl></div>}
         </section>
-      )}
-      {tab === "attempts" && manager && (
-        <section className="overflow-hidden rounded-md border border-border bg-card">
-          <div className="border-b border-border px-5 py-4">
-            <h2 className="font-bold">Face verification attempts</h2>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Audit records from the backend, including failed attempts.
-            </p>
-          </div>
-          {attempts.length ? (
-            <div className="overflow-x-auto">
-              <table className="meridian-table min-w-[700px]">
-                <thead>
-                  <tr>
-                    <th>EMPLOYEE</th>
-                    <th>TIME</th>
-                    <th>RESULT</th>
-                    <th>DISTANCE</th>
-                    <th>REASON</th>
-                    <th>IP</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {attempts.map((attempt) => (
-                    <tr key={attempt._id}>
-                      <td className="font-bold">{attempt.employee?.name ?? "Unknown"}</td>
-                      <td>{new Date(attempt.createdAt).toLocaleString()}</td>
-                      <td>{attempt.success ? "Passed" : "Failed"}</td>
-                      <td>{attempt.distance?.toFixed(3) ?? "—"}</td>
-                      <td>{attempt.reason ?? "—"}</td>
-                      <td>{attempt.ip ?? "—"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <div className="p-8 text-center text-sm text-muted-foreground">
-              No face verification attempts found.
-            </div>
-          )}
-        </section>
-      )}
-      <p className="text-center text-xs text-muted-foreground">
-        Camera tracks stop when you close the camera or leave this page. Verification identity is
-        taken from your signed-in account.
-      </p>
-    </div>
-  );
+        <section className="rounded-md border border-border bg-card p-5"><h2 className="font-bold">Enrollment status</h2><p className="mt-1 text-sm text-muted-foreground">{status?.enrolled ? enrollmentStatus : status?.storedEnrollment ? 'An older encrypted profile is retained, but needs renewed consent or re-enrollment.' : enrollmentStatus}</p>{status?.enrolledAt && <p className="mt-3 text-xs text-muted-foreground">Enrolled {new Date(status.enrolledAt).toLocaleString()}</p>}{!status?.enrolled && available && <Button variant="outline" className="mt-4" onClick={() => changeTab('enrollment')}>Set up face enrollment</Button>}{status?.storedEnrollment && <Button variant="outline" className="mt-4" disabled={busy} onClick={() => void deleteProfile()}><Trash2 className="size-4" />Withdraw consent and delete</Button>}</section>
+      </div>}
+      {tab === 'enrollment' && <section className="rounded-md border border-border bg-card p-5"><div className="mb-5"><h2 className="font-bold">Register your face</h2><p className="mt-1 text-sm text-muted-foreground">Capture five quality-checked samples. The same browser model and pipeline is used for enrollment and attendance.</p></div>
+        {!consent && <label className="mb-4 flex items-start gap-3 rounded-sm border border-border p-4 text-sm"><input type="checkbox" className="mt-1 accent-[var(--meridian-blue)]" checked={consent} onChange={(event) => setConsent(event.target.checked)} /><span>I explicitly consent to using my face descriptors for attendance matching under consent version {status?.currentConsentVersion || 'unavailable'}. I understand my camera frames stay in this browser, descriptors are encrypted on the server, this basic match does not provide server-verified liveness, and I can withdraw consent by deleting the profile.</span></label>}
+        <div className="grid gap-5 lg:grid-cols-[minmax(0,1.15fr)_minmax(280px,0.85fr)]"><div><CameraPanel active={cameraActive && tab === 'enrollment'} videoRef={videoRef} onFrame={onEnrollmentFrame} onError={onCameraError} onReady={onCameraReady} onClose={stopCamera} /><p role="status" className="mt-3 text-sm text-muted-foreground">{gestureMessage}</p></div><div className="space-y-4"><div className="rounded-sm border border-border bg-muted/40 p-4"><p className="font-bold">{cameraActive ? FACE_VIEWS[samples.length] || 'Five samples ready' : 'Face samples'}</p><p className="mt-1 text-sm text-muted-foreground">Only numeric 128-value descriptors are submitted. Raw camera frames are not uploaded or stored.</p></div>
+          {!cameraActive && samples.length < 5 && <Button disabled={!consent || !available} onClick={() => { setError(''); setGestureMessage(FACE_VIEWS[samples.length] || FACE_VIEWS[0]!); setCameraActive(true); }}><Camera className="size-4" />Open camera</Button>}
+          {cameraActive && samples.length < 5 && <Button disabled={!cameraReady || sampleBusy} onClick={() => void captureSample()}>{sampleBusy ? <LoaderCircle className="size-4 animate-spin" /> : <Camera className="size-4" />}Capture sample {samples.length + 1} of 5</Button>}
+          <div className="space-y-2">{FACE_VIEWS.map((view, index) => <div key={view} className="flex items-center gap-2 text-sm"><span className={`grid size-6 place-items-center rounded-full ${index < samples.length ? 'bg-meridian-green/10 text-meridian-green' : 'bg-muted text-muted-foreground'}`}>{index < samples.length ? <Check className="size-3.5" /> : index + 1}</span>{view}</div>)}</div>
+          {samples.length > 0 && <Button variant="outline" onClick={() => { setSamples([]); setNotice('In-memory samples discarded.'); stopCamera(); }}>Discard samples</Button>}
+          {samples.length === 5 && <Button disabled={busy || !consent} onClick={() => void saveEnrollment()}>{busy ? <LoaderCircle className="size-4 animate-spin" /> : <Check className="size-4" />}Save encrypted enrollment</Button>}
+        </div></div>
+      </section>}
+      <p className="text-center text-xs text-muted-foreground">Camera tracks stop when you close the camera or leave this page. Attendance identity comes from your authenticated session; descriptors and face samples are never written to browser storage.</p>
+    </>}
+    {error && <div role="alert" className="flex items-start gap-2 rounded-md border border-meridian-red/30 bg-meridian-red/5 p-4 text-sm text-meridian-red"><AlertCircle className="mt-0.5 size-4 shrink-0" /><span className="flex-1">{error}</span><Button size="sm" variant="outline" onClick={() => setRetry((value) => value + 1)}>Retry</Button></div>}
+  </div>;
 }

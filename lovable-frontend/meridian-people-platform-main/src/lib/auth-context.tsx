@@ -1,10 +1,12 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { authApi, clearStoredToken, getStoredToken, storeToken, UNAUTHORIZED_EVENT, type ApiUser } from "@/lib/api";
+import { authApi, clearStoredToken, getStoredToken, profileApi, storeToken, UNAUTHORIZED_EVENT, type ApiUser } from "@/lib/api";
 
 type AuthContextValue = {
   user: ApiUser | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<ApiUser>;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<ApiUser>;
+  updateProfile: (input: { name?: string; phone?: string }) => Promise<ApiUser>;
   logout: () => void;
 };
 
@@ -16,29 +18,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let active = true;
+    const restoreSession = () => {
+      if (!getStoredToken()) {
+        if (active) { setUser(null); setLoading(false); }
+        return;
+      }
+      if (active) setLoading(true);
+      authApi.me()
+        .then(({ user: currentUser }) => { if (active) setUser(currentUser); })
+        .catch(() => { if (active) setUser(null); })
+        .finally(() => { if (active) setLoading(false); });
+    };
     const onUnauthorized = () => {
       if (active) setUser(null);
     };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === 'hrms-token' || event.key === null) restoreSession();
+    };
     window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
-
-    if (!getStoredToken()) {
-      setLoading(false);
-    } else {
-      authApi.me()
-        .then(({ user: currentUser }) => {
-          if (active) setUser(currentUser);
-        })
-        .catch(() => {
-          if (active) setUser(null);
-        })
-        .finally(() => {
-          if (active) setLoading(false);
-        });
-    }
+    window.addEventListener('storage', onStorage);
+    restoreSession();
 
     return () => {
       active = false;
       window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+      window.removeEventListener('storage', onStorage);
     };
   }, []);
 
@@ -48,6 +52,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async login(email, password) {
       const result = await authApi.login(email, password);
       storeToken(result.token);
+      setUser(result.user);
+      return result.user;
+    },
+    async changePassword(currentPassword, newPassword) {
+      const result = await authApi.changePassword(currentPassword, newPassword);
+      setUser(result.user);
+      return result.user;
+    },
+    async updateProfile(input) {
+      const result = await profileApi.update(input);
       setUser(result.user);
       return result.user;
     },

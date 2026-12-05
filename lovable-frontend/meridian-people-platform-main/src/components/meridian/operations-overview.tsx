@@ -1,0 +1,50 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Activity, AlertTriangle, LoaderCircle, Users } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { auditApi, dashboardApi, locationApi, type AuditEvent } from '@/lib/api';
+import { mapAttendance } from '@/lib/attendance-data';
+
+const explain = (error: unknown) => error instanceof Error ? error.message : 'Unable to load this report.';
+
+export function ManagementOverview({ role }: { role: 'admin' | 'hr' }) {
+  const [data, setData] = useState<Awaited<ReturnType<typeof dashboardApi.overview>> | null>(null);
+  const [timeZone, setTimeZone] = useState('Asia/Kolkata');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    let active = true;
+    setLoading(true); setError('');
+    Promise.all([dashboardApi.overview(), locationApi.policy()]).then(([result, response]) => {
+      if (!active) return;
+      setData(result);
+      if (response.policy.isConfigured && response.policy.timeZone) setTimeZone(response.policy.timeZone);
+    }).catch((cause: unknown) => { if (active) setError(explain(cause)); }).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [retry]);
+  return <div className="dashboard-grid"><section className="col-span-12 rounded-md border border-border bg-card"><header className="border-b border-border p-5"><h2 className="font-bold">{role === 'hr' ? 'HR workforce summary' : 'Live workforce summary'}</h2><p className="mt-1 text-sm text-muted-foreground">Values come from authorized Express and MongoDB records. Metrics without configured policy are omitted.</p></header>
+    {error && <div role="alert" className="m-5 rounded-sm bg-meridian-red/10 p-4 text-sm text-meridian-red">{error}<Button className="ml-3" size="sm" variant="outline" onClick={() => setRetry((value) => value + 1)}>Retry</Button></div>}
+    {loading ? <p role="status" className="p-10 text-center text-sm text-muted-foreground"><LoaderCircle className="mr-2 inline size-4 animate-spin" />Loading workforce summary…</p> : !error && data && <><div className="grid gap-4 p-5 sm:grid-cols-2 xl:grid-cols-4">{[
+      { label: 'Active staff accounts', value: data.activeEmployees, icon: Users },
+      { label: data.attendancePolicyConfigured ? 'Attendance records today' : 'Attendance today · timezone not configured', value: data.presentToday ?? '—', icon: Activity },
+      { label: data.faceMatchingAvailable ? 'Usable face-match profiles' : 'Usable face profiles · unavailable', value: data.faceMatchingAvailable ? data.faceEnrolled : 0, icon: Users },
+      { label: 'Failed face attempts · last 24h', value: data.failedAttemptsToday, icon: AlertTriangle },
+    ].map(({ label, value, icon: Icon }) => <article key={label} className="rounded-sm border border-border p-4"><div className="flex items-center justify-between"><p className="text-xs text-muted-foreground">{label}</p><Icon className="size-4 text-meridian-blue" /></div><p className="mt-2 text-2xl font-bold tabular-nums">{value}</p></article>)}</div><div className="border-t border-border p-5"><h3 className="font-bold">Recent attendance records</h3>{data.recent.length === 0 ? <p className="mt-3 text-sm text-muted-foreground">No attendance records are available.</p> : <div className="mt-3 overflow-x-auto"><table className="meridian-table min-w-[760px]"><thead><tr><th>EMPLOYEE</th><th>DATE</th><th>CHECK IN</th><th>CHECK OUT</th><th>CHECK-IN METHOD</th><th>CHECK-OUT METHOD</th></tr></thead><tbody>{data.recent.map((raw) => { const item = mapAttendance(raw, timeZone); return <tr key={item.id}><td>{item.employeeName} · {item.employeeId || '—'}</td><td>{item.date}</td><td>{item.checkIn}</td><td>{item.checkOut}</td><td className="capitalize">{item.checkInMethod}</td><td className="capitalize">{item.checkOutMethod}</td></tr>; })}</tbody></table></div>}</div></>}
+    <p className="border-t border-border px-5 py-4 text-xs text-muted-foreground">Leave approvals, scheduled absences, payroll totals and late-arrival metrics are not shown because their company rules or live workflows are not configured.</p>
+  </section></div>;
+}
+
+export function AuditTrail() {
+  const [events, setEvents] = useState<AuditEvent[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [retry, setRetry] = useState(0);
+  const load = useCallback(async () => {
+    setLoading(true); setError('');
+    try { setEvents((await auditApi.list()).items); }
+    catch (cause) { setError(explain(cause)); }
+    finally { setLoading(false); }
+  }, []);
+  useEffect(() => { void load(); }, [load, retry]);
+  return <section className="rounded-md border border-border bg-card"><header className="border-b border-border px-5 py-4"><h2 className="font-bold">Security and business audit trail</h2><p className="mt-1 text-sm text-muted-foreground">Admin-only events from persisted HRMS operations.</p></header>{error && <div role="alert" className="m-5 bg-meridian-red/10 p-3 text-sm text-meridian-red">{error}<Button size="sm" variant="outline" className="ml-3" onClick={() => setRetry((value) => value + 1)}>Retry</Button></div>}{loading ? <p role="status" className="p-8 text-center text-sm text-muted-foreground">Loading audit events…</p> : events.length === 0 ? <p className="p-8 text-center text-sm text-muted-foreground">No audit events have been recorded.</p> : <div className="overflow-x-auto"><table className="meridian-table min-w-[760px]"><thead><tr><th>TIME</th><th>ACTOR</th><th>ACTION</th><th>SUBJECT</th><th>RESULT</th></tr></thead><tbody>{events.map((event) => <tr key={event._id}><td>{new Date(event.createdAt).toLocaleString()}</td><td>{event.actor?.name ?? 'System'}</td><td>{event.action}</td><td>{event.subject?.name ?? event.entityId ?? event.entityType}</td><td>{event.outcome}</td></tr>)}</tbody></table></div>}</section>;
+}

@@ -116,6 +116,9 @@ describe("EmployeeDirectory", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add employee" }));
     fireEvent.change(screen.getByLabelText("Full name"), { target: { value: "New Hire" } });
     fireEvent.change(screen.getByLabelText("Email address"), { target: { value: "new@example.com" } });
+    fireEvent.change(screen.getByLabelText("Department"), { target: { value: "Engineering" } });
+    fireEvent.change(screen.getByLabelText("Designation"), { target: { value: "Engineer" } });
+    fireEvent.change(screen.getByLabelText("Joining date"), { target: { value: "2026-11-30" } });
     fireEvent.click(screen.getByRole("button", { name: "Create employee" }));
 
     expect(await screen.findByText("generated-once")).toBeInTheDocument();
@@ -137,6 +140,7 @@ describe("EmployeeDirectory", () => {
     expect(await screen.findByText("Aarav S.")).toBeInTheDocument();
     const patchCall = fetchMock.mock.calls.find(([input, init]) => (init as RequestInit).method === "PATCH");
     expect(String(patchCall?.[0])).toMatch(/\/employees\/EMP001$/);
+    expect(JSON.parse((patchCall?.[1] as RequestInit).body as string)).not.toHaveProperty("role");
   });
 
   it("confirms admin deactivation and refreshes to the inactive status", async () => {
@@ -151,11 +155,11 @@ describe("EmployeeDirectory", () => {
     expect(String(deleteCall?.[0])).toMatch(/\/employees\/EMP001$/);
   });
 
-  it("allows HR to create and edit but does not show deactivation controls", async () => {
+  it("allows HR to create, edit and deactivate employees", async () => {
     render(<EmployeeDirectory role="hr" query="" />);
     expect(await screen.findByRole("button", { name: "Add employee" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Edit Aarav Sharma" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Deactivate Aarav Sharma" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Deactivate Aarav Sharma" })).toBeInTheDocument();
   });
 
   it("denies employees without calling the API", async () => {
