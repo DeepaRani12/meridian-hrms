@@ -4,7 +4,7 @@ if(!/^[\da-f]{64}$/i.test(config.encryptionKey))throw new Error('Set FACE_ENCRYP
 if(!config.mongoUri)throw new Error('Set MONGO_URI for the deployed backend.');
 if(process.env.DEPLOYMENT_ENV === 'render-test') {
   const databaseName = config.mongoUri.match(/^mongodb(?:\+srv)?:\/\/[^/]+\/([^?]+)/i)?.[1];
-  if (!databaseName || decodeURIComponent(databaseName) !== 'shashwat_hrms_test') throw new Error('The Render test service must connect only to the shashwat_hrms_test database.');
+  if (!databaseName || decodeURIComponent(databaseName) !== 'shashwat_hrms_shift_workflow_test') throw new Error('The Render test service must connect only to the shashwat_hrms_test database.');
 }
 await mongoose.connect(config.mongoUri);console.log('MongoDB connected');
 await Promise.all(Object.values(mongoose.models).map((model) => model.createIndexes()));
