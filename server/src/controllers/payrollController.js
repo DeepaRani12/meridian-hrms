@@ -16,6 +16,7 @@ import { buildPayslipPdf } from '../services/payslipPdf.js';
 import { recordAudit } from '../services/auditService.js';
 import { buildLeaveDateBreakdown } from '../services/leaveCalendar.js';
 import { beginPayrollReversal } from '../services/payrollReversal.js';
+import { notifyEmployeeEvent } from '../services/notificationService.js';
 
 const component = z.object({ name: z.string().trim().min(1).max(100), amount: z.number().finite().min(0).max(1_000_000_000) });
 const settingsSchema = z.object({
@@ -192,7 +193,10 @@ export async function finalizeRun(req, res) {
     if (result.modifiedCount !== run.eligibleEmployeeCount) throw new Error('Payroll review set changed during finalization');
     locked.status = 'finalized'; locked.finalizedBy = req.user.id; locked.finalizedAt = new Date(); locked.finalizingBy = undefined; await locked.save();
   } catch (error) { await Payroll.updateMany({ month: run.month, status: 'finalized', finalizedBy: req.user.id }, { $set: { status: 'reviewed' }, $unset: { finalizedBy: 1, finalizedAt: 1 } }); locked.status = 'reviewed'; locked.finalizingBy = undefined; await locked.save(); throw error; }
-  await recordAudit({ actor: req.user.id, action: 'payroll.run-finalized', entityType: 'payroll-run', entityId: String(locked.id), metadata: { month: locked.month, count: locked.eligibleEmployeeCount } }); res.json({ run: locked });
+  await recordAudit({ actor: req.user.id, action: 'payroll.run-finalized', entityType: 'payroll-run', entityId: String(locked.id), metadata: { month: locked.month, count: locked.eligibleEmployeeCount } });
+  const finalizedItems = await Payroll.find({ month: locked.month, status: 'finalized' }).select('_id employee month').lean();
+  for (const item of finalizedItems) await notifyEmployeeEvent({ employee: item.employee, title: 'Payslip available', message: `Your finalized ${item.month} payroll payslip is available in the employee portal.`, category: 'payroll', sourceType: 'payroll', sourceId: item._id, event: 'finalized' });
+  res.json({ run: locked });
 }
 export async function reversePayroll(req, res) {
   const parsed = reasonSchema.safeParse(req.body?.reason); if (!parsed.success) return res.status(400).json({ message: 'A reversal reason of at least five characters is required' });
@@ -210,7 +214,7 @@ export async function myPayslips(req, res) {
   res.json({ items });
 }
 export async function downloadPayslip(req, res) {
-  const item = await Payroll.findById(req.params.payrollId).populate('employee', 'name employeeId department role'); if (!item) return res.status(404).json({ message: 'Payslip not found' });
+  const item = await Payroll.findById(req.params.payrollId).populate('employee', 'name employeeId department designation role'); if (!item) return res.status(404).json({ message: 'Payslip not found' });
   if (await PayrollReversal.exists({ payroll: item.id, status: 'pending' })) return res.status(404).json({ message: 'Payslip is unavailable while its payroll reversal is being completed' });
   if (!['finalized', 'paid'].includes(item.status)) return res.status(404).json({ message: 'Payslip is not available' });
   const ownerId = String(item.employee?._id || item.employee); if (req.user.role === 'employee' && ownerId !== String(req.user.id)) return res.status(404).json({ message: 'Payslip not found' });

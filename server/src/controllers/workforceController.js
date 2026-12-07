@@ -14,9 +14,11 @@ import WorkLocation from '../models/WorkLocation.js';
 import OvertimeRequest from '../models/OvertimeRequest.js';
 import PayrollSettings from '../models/PayrollSettings.js';
 import AttendancePolicy from '../models/AttendancePolicy.js';
+import ShiftChangeRequest from '../models/ShiftChangeRequest.js';
 import { buildLeaveDateBreakdown } from '../services/leaveCalendar.js';
 import { recordAudit } from '../services/auditService.js';
 import { postLeaveBalanceOperation } from '../services/leaveAccounting.js';
+import { notifyEmployeeEvent } from '../services/notificationService.js';
 
 const proposedTypes = [
   { code: 'cl', name: 'Casual Leave (CL)', isPaid: true, annualEntitlementDays: 12, monthlyAccrualDays: 1, carryForwardAllowed: false, carryForwardLimitDays: 0, encashmentAllowed: false, encashmentLimitDays: 0, maxBalanceDays: 12, minNoticeDays: 0, attachmentRequired: false, requiresApproval: true, balanceTracked: true, isStatutory: false, isConfigurable: true, isActive: true },
@@ -82,7 +84,7 @@ export async function downloadLeaveAttachment(req, res) {
   const attachment = await LeaveAttachment.findById(req.params.attachmentId).select('+data');
   if (!attachment) return res.status(404).json({ message: 'Attachment not found' });
   const owned = String(attachment.owner) === String(req.user.id);
-  const linkedToAccessibleRequest = ['admin', 'hr'].includes(req.user.role) && await LeaveRequest.exists({ attachment: attachment.id });
+  const linkedToAccessibleRequest = ['admin', 'hr'].includes(req.user.role) && (await LeaveRequest.exists({ attachment: attachment.id }) || await ShiftChangeRequest.exists({ attachment: attachment.id }));
   if (!owned && !linkedToAccessibleRequest) return res.status(404).json({ message: 'Attachment not found' });
   res.set({ 'Content-Type': attachment.contentType, 'Content-Disposition': `attachment; filename="${safeName(attachment.originalName)}"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
   res.send(attachment.data);
@@ -147,7 +149,7 @@ export async function createLeaveRequest(req, res) {
     if (available + 1e-8 < breakdown.requestedDays) return res.status(409).json({ message: `Insufficient ${type.name} balance. Available: ${Math.max(0, available)} day(s); requested: ${breakdown.requestedDays}.` });
   }
   const requestId = new mongoose.Types.ObjectId();
-  const item = await LeaveRequest.create({ _id: requestId, employee: req.user.id, leaveTypeCode: type.code, startDate: parsed.data.startDate, endDate: parsed.data.endDate, duration: parsed.data.duration, requestedDays: breakdown.requestedDays, dateBreakdown: breakdown.days, attachment: parsed.data.attachmentId, reason: parsed.data.reason });
+  const item = await LeaveRequest.create({ _id: requestId, employee: req.user.id, leaveTypeCode: type.code, startDate: parsed.data.startDate, endDate: parsed.data.endDate, duration: parsed.data.duration, requestedDays: breakdown.requestedDays, dateBreakdown: breakdown.days, attachment: parsed.data.attachmentId, reason: parsed.data.reason, decisionHistory: [{ action: 'submitted', actor: req.user.id, at: new Date() }] });
   try {
     await LeaveDateReservation.init();
     await LeaveDateReservation.insertMany([...newWorking].map((date) => ({ employee: req.user.id, date, request: requestId })), { ordered: true });
@@ -161,9 +163,11 @@ export async function createLeaveRequest(req, res) {
     item.accountingState = 'processing'; item.reviewedBy = req.user.id; item.reviewedAt = new Date(); item.reviewRemarks = 'Automatically approved by configured leave policy'; item.isPaidAtApproval = type.isPaid; await item.save();
     const result = await approveItem(item, type, req.user.id, 'Automatically approved by configured leave policy');
     if (result.error) { await LeaveRequest.updateOne({ _id: item.id, accountingState: 'processing' }, { $set: { accountingState: 'idle' }, $unset: { reviewedBy: 1, reviewedAt: 1, reviewRemarks: 1, isPaidAtApproval: 1 } }); return res.status(result.status).json({ message: result.error }); }
-    item.status = 'approved'; item.accountingState = 'idle'; await item.save();
+    item.status = 'approved'; item.accountingState = 'idle'; item.decisionHistory.push({ action: 'approved', actor: req.user.id, at: item.reviewedAt, remarks: item.reviewRemarks }); await item.save();
     await recordAudit({ actor: req.user.id, subject: req.user.id, action: 'leave.automatically-approved', entityType: 'leave-request', entityId: String(item.id), metadata: { leaveTypeCode: item.leaveTypeCode, requestedDays: item.requestedDays } });
   }
+  await notifyEmployeeEvent({ employee: item.employee, title: 'Leave request submitted', message: `Your ${type.name} request for ${item.startDate} was submitted.`, category: 'leave', sourceType: 'leave', sourceId: item.id, event: 'submitted' });
+  if (item.status === 'approved') await notifyEmployeeEvent({ employee: item.employee, title: 'Leave request approved', message: `Your ${type.name} request for ${item.startDate} was approved.`, category: 'leave', sourceType: 'leave', sourceId: item.id, event: 'approved' });
   res.status(201).json({ item });
 }
 export async function listMyLeave(req, res) { res.json({ items: await LeaveRequest.find({ employee: req.user.id }).populate('attachment', 'originalName contentType').sort({ startDate: -1, createdAt: -1 }).limit(300).lean() }); }
@@ -180,7 +184,7 @@ async function approveItem(item, type, actorId, remarks) {
   return {};
 }
 export async function decideLeave(req, res) {
-  const parsed = z.object({ decision: z.enum(['approve', 'reject']), remarks: z.string().trim().max(1000).optional() }).safeParse(req.body);
+  const parsed = z.object({ decision: z.enum(['approve', 'reject']), remarks: z.string().trim().max(1000).optional() }).superRefine((value, ctx) => { if (value.decision === 'reject' && (value.remarks || '').trim().length < 5) ctx.addIssue({ code: 'custom', message: 'Rejection remarks are required' }); }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'Choose approve or reject and provide optional remarks' });
   const item = await LeaveRequest.findById(req.params.requestId); if (!item || item.status !== 'pending') return res.status(404).json({ message: 'Pending leave request not found' });
   if (String(item.employee) === String(req.user.id)) return res.status(403).json({ message: 'You cannot approve or reject your own leave request' });
@@ -188,7 +192,8 @@ export async function decideLeave(req, res) {
   const type = policy.leaveTypes.find((entry) => entry.code === item.leaveTypeCode); if (!type) return res.status(409).json({ message: 'The leave type is no longer configured; resolve the policy history first' });
   if (parsed.data.decision === 'approve' && policy.approvalStatus !== 'company_approved') return res.status(409).json({ message: 'The proposed leave policy must receive explicit company approval before requests can be approved' });
   const status = parsed.data.decision === 'approve' ? 'approved' : 'rejected';
-  const updated = await LeaveRequest.findOneAndUpdate({ _id: item.id, status: 'pending', $or: [{ accountingState: 'idle' }, { accountingState: { $exists: false } }] }, { $set: { ...(status === 'approved' ? { accountingState: 'processing' } : { status }), reviewedBy: req.user.id, reviewedAt: new Date(), reviewRemarks: parsed.data.remarks || '', ...(status === 'approved' ? { isPaidAtApproval: type.isPaid } : {}) } }, { new: true });
+  const reviewedAt = new Date();
+  const updated = await LeaveRequest.findOneAndUpdate({ _id: item.id, status: 'pending', $or: [{ accountingState: 'idle' }, { accountingState: { $exists: false } }] }, { $set: { ...(status === 'approved' ? { accountingState: 'processing' } : { status }), reviewedBy: req.user.id, reviewedAt, reviewRemarks: parsed.data.remarks || '', ...(status === 'approved' ? { isPaidAtApproval: type.isPaid } : {}) }, $push: { decisionHistory: { action: status, actor: req.user.id, at: reviewedAt, remarks: parsed.data.remarks || '' } } }, { new: true });
   if (!updated) return res.status(409).json({ message: 'This leave request was already reviewed' });
   if (status === 'approved') {
     const result = await approveItem(updated, type, req.user.id, parsed.data.remarks || 'Approved by HR/Admin');
@@ -197,10 +202,12 @@ export async function decideLeave(req, res) {
     await LeaveDateReservation.deleteMany({ request: item.id });
   } else await LeaveDateReservation.deleteMany({ request: item.id });
   await recordAudit({ actor: req.user.id, subject: item.employee, action: `leave.${status}`, entityType: 'leave-request', entityId: String(item.id), metadata: { startDate: item.startDate, endDate: item.endDate, requestedDays: item.requestedDays, remarks: parsed.data.remarks || '' } });
+  await notifyEmployeeEvent({ employee: item.employee, title: `Leave request ${status}`, message: `Your ${type.name} request for ${item.startDate} was ${status}.${parsed.data.remarks ? ` Remarks: ${parsed.data.remarks}` : ''}`, category: 'leave', sourceType: 'leave', sourceId: item.id, event: status });
   res.json({ item: updated });
 }
 export async function cancelMyLeave(req, res) {
-  const item = await LeaveRequest.findOneAndUpdate({ _id: req.params.requestId, employee: req.user.id, status: 'pending' }, { $set: { status: 'cancelled', cancelledAt: new Date() } }, { new: true });
+  const cancelledAt = new Date();
+  const item = await LeaveRequest.findOneAndUpdate({ _id: req.params.requestId, employee: req.user.id, status: 'pending' }, { $set: { status: 'cancelled', cancelledAt }, $push: { decisionHistory: { action: 'cancelled', actor: req.user.id, at: cancelledAt } } }, { new: true });
   if (!item) return res.status(404).json({ message: 'Pending leave request not found for this account' });
   await LeaveDateReservation.deleteMany({ request: item.id });
   await LeaveLedger.create({ employee: req.user.id, leaveTypeCode: item.leaveTypeCode, year: yearOf(item.startDate), period: item.startDate.slice(0, 7), action: 'cancellation', days: 0, reference: item.id, idempotencyKey: `leave:${item.id}:cancelled`, reason: 'Employee cancelled pending leave request', actor: req.user.id });

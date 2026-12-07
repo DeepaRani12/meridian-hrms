@@ -16,6 +16,7 @@ const schema = new mongoose.Schema({
   reviewedAt: Date,
   isPaidAtApproval: { type: Boolean },
   reviewRemarks: { type: String, trim: true, maxlength: 1000 },
+  decisionHistory: { type: [{ action: { type: String, enum: ['submitted', 'approved', 'rejected', 'cancelled'], required: true }, actor: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true }, at: { type: Date, required: true }, remarks: { type: String, trim: true, maxlength: 1000, default: '' } }], default: [] },
   cancelledAt: Date,
 }, { timestamps: true });
 

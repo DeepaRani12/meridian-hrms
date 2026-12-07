@@ -42,6 +42,7 @@ export const workspaceNavigation: Record<WorkspaceRole, { label: string; page: s
     { label: "Locations", page: "locations", icon: "map-pin" },
     { label: "Users & permissions", page: "permissions", icon: "shield-check" },
     { label: "Payroll", page: "payroll", icon: "wallet-cards", group: "OPERATIONS" },
+    { label: "Notifications", page: "notifications", icon: "bell" },
     { label: "Reports & analytics", page: "reports", icon: "chart-no-axes-column-increasing" },
     { label: "Security & privacy", page: "security", icon: "lock-keyhole", group: "GOVERNANCE" },
     { label: "Company settings", page: "settings", icon: "settings-2" },

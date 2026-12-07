@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MeridianMark } from "@/components/meridian/brand";
 import { useAuth } from "@/lib/auth-context";
-import { ApiError, employeeApi, type ApiUser, type EmployeeInput } from "@/lib/api";
+import { ApiError, employeeApi, notificationApi, type ApiUser, type EmployeeInput } from "@/lib/api";
 import { canManageEmployee, filterDirectoryEmployees, mapBackendEmployee, toDateInputValue, type DirectoryEmployee } from "@/lib/employee-directory";
 import { AttendanceCorrections, AttendanceManagement, EmployeeAttendanceHistory } from "@/components/meridian/attendance";
 import { FingerprintDemo } from "@/components/meridian/fingerprint-demo";
@@ -24,6 +24,7 @@ import { WorkforceOperations } from "@/components/meridian/workforce-operations"
 import { LeaveManagement } from "@/components/meridian/leave-management";
 import { PayrollManagement } from "@/components/meridian/payroll-management";
 import { ShiftManagement } from "@/components/meridian/shift-management";
+import { NotificationCenter } from "@/components/meridian/notification-center";
 import {
   devices, employees as seedEmployees, formatINR, locations,
   pageTitles, requests as seedRequests, roleDetails, shifts, workspaceNavigation,
@@ -389,8 +390,10 @@ export function WorkspaceApp({ role, user, page }: { role: WorkspaceRole; user: 
   const [menuOpen, setMenuOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [logoutOpen, setLogoutOpen] = useState(false);
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
   const initials = user.name.split(/\s+/).map((part) => part[0]).slice(0, 2).join("").toUpperCase();
   const activePage = pageTitles[page] ? page : "overview";
+  useEffect(() => { let active = true; const refreshUnread = () => { void notificationApi.list({ limit: 1 }).then((result) => { if (active) setUnreadNotifications(result.unread); }).catch(() => undefined); }; refreshUnread(); window.addEventListener('hrms:notifications-updated', refreshUnread); return () => { active = false; window.removeEventListener('hrms:notifications-updated', refreshUnread); }; }, [role, activePage]);
   if (isEmployeeWorkspace(role)) return <EmployeePortal user={user} page={activePage} />;
   const navigation = workspaceNavigation[role];
   const pageAvailableToRole = navigation.some((item) => item.page === activePage);
@@ -414,7 +417,7 @@ export function WorkspaceApp({ role, user, page }: { role: WorkspaceRole; user: 
       <div className="border-t border-white/10 p-4"><p className="text-[10px] text-white/45">SHASHWAT HARDWARE HRMS</p></div>
     </aside>
     <div className="min-h-dvh min-w-0 lg:-mt-[100dvh] lg:ml-[260px]"><header className="sticky top-0 z-20 flex h-[72px] items-center gap-3 border-b border-border bg-card/95 px-4 backdrop-blur-sm md:px-6"><Button variant="ghost" size="icon" className="lg:hidden" aria-label="Open navigation" onClick={() => setMenuOpen(true)}><Menu /></Button>{searchAvailable && <div className="relative hidden max-w-lg flex-1 md:block"><Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" /><Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={activePage === "employees" ? "Search name, email, ID or department" : "Search attendance records"} className="h-10 bg-background pl-10" aria-label={activePage === "employees" ? "Search employees" : "Search attendance records"} /></div>}<div className="ml-auto flex items-center gap-2">
-        <Button variant="ghost" size="icon" aria-label="Notifications" title="Notifications are not connected" disabled><Bell /></Button>
+        <div className="relative"><Button variant="ghost" size="icon" aria-label={`Notifications${unreadNotifications ? `, ${unreadNotifications} unread` : ''}`} asChild><Link to="/workspace/$role/$page" params={{ role, page: "notifications" }} title="Open notifications"><Bell /></Link></Button>{unreadNotifications > 0 && <span aria-hidden="true" className="pointer-events-none absolute -right-1 -top-1 min-w-5 rounded-full bg-meridian-red px-1 text-center text-[10px] font-bold text-white">{unreadNotifications}</span>}</div>
         <div className="relative"><Button variant="ghost" className="h-auto gap-3 px-2 py-1" onClick={() => setProfileOpen(!profileOpen)}><span className="grid size-9 place-items-center rounded-full bg-meridian-blue-soft text-xs font-bold text-meridian-blue">{initials}</span><span className="hidden min-w-0 text-left sm:block"><span className="block max-w-40 truncate text-sm font-bold">{user.name}</span><span className="mt-0.5 block text-[11px] text-muted-foreground">{roleDetails[role].label}</span></span><ChevronDown className="hidden size-4 text-muted-foreground sm:block" /></Button>{profileOpen && <div className="absolute right-0 top-12 z-30 w-56 rounded-md border border-border bg-card p-2 shadow-lg"><div className="border-b border-border px-3 py-2"><p className="font-bold">{user.name}</p><p className="mt-1 truncate text-xs text-muted-foreground">{user.email}</p></div><Button variant="ghost" className="mt-2 w-full justify-start" onClick={goToProfile}><Users className="size-4" />My profile</Button><Button variant="ghost" className="w-full justify-start" onClick={goToProfile}><Settings2 className="size-4" />Account settings</Button><Button variant="ghost" className="w-full justify-start text-meridian-red" onClick={() => { setProfileOpen(false); setLogoutOpen(true); }}><LogOut className="size-4" />Log out</Button></div>}</div>
       </div></header>
       <main className="mx-auto w-full max-w-[1600px] px-4 py-6 md:px-6 lg:px-8"><PageTitle role={role} page={activePage} />
@@ -431,7 +434,8 @@ export function WorkspaceApp({ role, user, page }: { role: WorkspaceRole; user: 
         {(role === "admin" || role === "hr") && activePage === "shifts" ? <ShiftManagement role={role} /> : null}
         {activePage === "fingerprint" ? <FingerprintDemo /> : null}
         {activePage === "face" ? <FaceRecognition user={user} /> : null}
-        {(role === "admin" || role === "hr") && ["reports", "settings", "notifications"].includes(activePage) ? <UnconfiguredModule page={activePage} /> : null}
+        {(role === "admin" || role === "hr") && activePage === "notifications" ? <NotificationCenter role={role} /> : null}
+        {(role === "admin" || role === "hr") && ["reports", "settings"].includes(activePage) ? <UnconfiguredModule page={activePage} /> : null}
         {(role === "admin" || role === "hr") && activePage === "attendance" ? <div className="space-y-5"><AttendanceManagement role={role} query={search} /><AttendanceCorrections role={role} /></div> : null}
         {(role === "admin" || role === "hr") && activePage === "leave" ? <LeaveManagement role={role} /> : null}
         {(role === "admin" || role === "hr") && activePage === "overtime" ? <WorkforceOperations role={role} page="overtime" /> : null}

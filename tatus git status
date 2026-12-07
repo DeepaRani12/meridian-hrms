@@ -1,0 +1,13 @@
+warning: in the working copy of 'lovable-frontend/meridian-people-platform-main/src/components/meridian/employee-portal.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'lovable-frontend/meridian-people-platform-main/src/components/meridian/leave-management.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'lovable-frontend/meridian-people-platform-main/src/components/meridian/payroll-management.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'lovable-frontend/meridian-people-platform-main/src/components/meridian/shift-management.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'lovable-frontend/meridian-people-platform-main/src/test/leave-management.test.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'server/.env.example', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'server/src/controllers/payrollController.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'server/src/controllers/shiftController.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'server/src/controllers/workforceController.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'server/src/index.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'server/src/models/LeaveRequest.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'server/src/services/payslipPdf.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'server/src/services/payslipPdf.test.js', LF will be replaced by CRLF the next time Git touches it

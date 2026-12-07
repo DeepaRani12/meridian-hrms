@@ -18,6 +18,8 @@ import * as profileModule from "./controllers/profileController.js";
 import * as payrollModule from "./controllers/payrollController.js";
 import * as workforceModule from "./controllers/workforceController.js";
 import * as shiftsModule from "./controllers/shiftController.js";
+import * as notificationsModule from './controllers/notificationController.js';
+import * as paymentModule from './controllers/paymentController.js';
 
 // Express 4 does not forward rejected async-handler promises to error middleware.
 const withAsyncErrors = (controller) => Object.fromEntries(Object.entries(controller).map(([name, handler]) => [name,
@@ -34,6 +36,8 @@ const profile = withAsyncErrors(profileModule);
 const payroll = withAsyncErrors(payrollModule);
 const workforce = withAsyncErrors(workforceModule);
 const shifts = withAsyncErrors(shiftsModule);
+const notifications = withAsyncErrors(notificationsModule);
+const payments = withAsyncErrors(paymentModule);
 const app = express();
 app.use(helmet());
 // Keep local development origins explicit and exact. Production origins must be
@@ -86,6 +90,8 @@ app.use((req, res, next) => {
   }
   return next();
 });
+// Razorpay signs the original bytes. This route must run before express.json().
+app.post('/api/payments/razorpay/webhook', express.raw({ type: 'application/json', limit: '1mb' }), payments.razorpayWebhook);
 app.use(express.json({ limit: "32kb" }));
 app.use(morgan("tiny"));
 const authLimiter = rateLimit({
@@ -188,12 +194,30 @@ app.get('/api/overtime/requests/me', allow('employee'), workforce.listMyOvertime
 app.get('/api/overtime/requests', allow('admin', 'hr'), workforce.listOvertime);
 app.post('/api/overtime/requests/:requestId/decision', allow('admin', 'hr'), workforce.decideOvertime);
 app.get('/api/shifts/me', allow('employee'), shifts.myAssignments);
+app.get('/api/shifts/available', allow('employee'), shifts.listAvailableShiftsForEmployee);
 app.get('/api/shifts', allow('admin', 'hr'), shifts.listShifts);
 app.post('/api/shifts', allow('admin', 'hr'), shifts.createShift);
 app.delete('/api/shifts/:shiftId', allow('admin', 'hr'), shifts.deactivateShift);
 app.get('/api/shift-assignments/me', allow('employee'), shifts.myAssignments);
 app.get('/api/shift-assignments', allow('admin', 'hr'), shifts.listAssignments);
 app.post('/api/shift-assignments', allow('admin', 'hr'), shifts.createAssignment);
+app.post('/api/shift-change-requests', allow('employee'), shifts.createShiftChangeRequest);
+app.get('/api/shift-change-requests/me', allow('employee'), shifts.listMyShiftChangeRequests);
+app.post('/api/shift-change-requests/:requestId/cancel', allow('employee'), shifts.cancelMyShiftChangeRequest);
+app.get('/api/shift-change-requests', allow('admin', 'hr'), shifts.listShiftChangeRequests);
+app.post('/api/shift-change-requests/:requestId/decision', allow('admin', 'hr'), shifts.decideShiftChangeRequest);
+app.get('/api/notifications', notifications.listMyNotifications);
+app.patch('/api/notifications/:notificationId/read', notifications.markNotificationRead);
+app.post('/api/notifications/read-all', notifications.markAllNotificationsRead);
+app.get('/api/announcements', allow('admin', 'hr'), notifications.listAnnouncements);
+app.post('/api/announcements', allow('admin', 'hr'), notifications.createCompanyAnnouncement);
+app.get('/api/payments/me', allow('employee'), payments.listMyPayments);
+app.get('/api/payroll-payment-batches', allow('admin', 'hr'), payments.listPaymentBatches);
+app.post('/api/payroll-payment-batches', allow('admin'), payments.createPaymentBatch);
+app.get('/api/payroll-payment-batches/:batchId', allow('admin', 'hr'), payments.getPaymentBatch);
+app.post('/api/payroll-payment-batches/:batchId/reconcile', allow('admin'), payments.reconcileBatch);
+app.post('/api/payroll-payments/:paymentId/order', allow('admin'), payments.createPaymentOrder);
+app.post('/api/payroll-payments/:paymentId/verify', allow('admin'), payments.verifyPaymentCheckout);
 app.post("/api/face/enroll", authLimiter, face.enroll);
 app.delete("/api/face/enroll/me", face.removeMe);
 app.delete(

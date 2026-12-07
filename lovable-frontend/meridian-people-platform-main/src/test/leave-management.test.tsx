@@ -9,9 +9,11 @@ let fetchMock: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   localStorage.setItem(TOKEN_KEY, 'leave-test-token');
-  fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+  fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = new URL(String(input)).pathname;
     if (path.endsWith('/leave/policy')) return json({ policy: { isConfigured: true, approvalStatus: 'proposed', leaveTypes: [type] } });
+    if (path.endsWith('/leave/calendar/days')) return json({ calendar: { code: 'default', name: 'Default calendar' }, days: [{ date: '2026-12-10', kind: 'working', fraction: 1 }], requestedDays: 1 });
+    if (path.endsWith('/leave/requests') && init?.method === 'POST') return json({ item: { _id: 'leave-request-1', requestedDays: 1 } }, 201);
     if (path.endsWith('/leave/requests/me') || path.endsWith('/leave/requests')) return json({ items: [] });
     if (path.endsWith('/leave/balances/me')) return json({ year: 2026, balances: [{ leaveTypeCode: 'cl', name: type.name, isPaid: true, balanceTracked: true, balanceDays: 4, annualEntitlementDays: 12, monthlyAccrualDays: 1 }] });
     if (path.endsWith('/leave/ledger/me')) return json({ items: [] });
@@ -31,6 +33,9 @@ describe('LeaveManagement', () => {
     expect(await screen.findByText('My leave balance')).toBeInTheDocument();
     expect(screen.getByText('4 days')).toBeInTheDocument();
     expect(screen.getByText('My leave history')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Apply for Leave' })).toBeInTheDocument();
+    expect(screen.queryByText(/Proposed defaults are not saved yet/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/PROPOSED POLICY/)).not.toBeInTheDocument();
     const paths = fetchMock.mock.calls.map(([input]) => new URL(String(input)).pathname);
     expect(paths).toContain('/api/leave/requests/me');
     expect(paths).toContain('/api/leave/balances/me');
@@ -64,6 +69,39 @@ describe('LeaveManagement', () => {
     render(<LeaveManagement role="employee" />);
     expect(await screen.findByRole('alert')).toHaveTextContent('Leave service unavailable');
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(await screen.findByText('Apply for leave')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Apply for Leave' })).toBeInTheDocument();
+  });
+
+  it('opens, validates, previews, submits and refreshes a real employee leave request', async () => {
+    render(<LeaveManagement role="employee" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Apply for Leave' }));
+    fireEvent.change(screen.getByLabelText('Leave type'), { target: { value: 'cl' } });
+    fireEvent.change(screen.getByLabelText('Start date'), { target: { value: '2026-12-10' } });
+    fireEvent.change(screen.getByLabelText('End date'), { target: { value: '2026-12-10' } });
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Personal appointment' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Preview working days' }));
+    expect(await screen.findByText(/1 leave day/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Submit request' }));
+    expect(await screen.findByText(/Leave request submitted for 1 working day/)).toBeInTheDocument();
+    await waitFor(() => expect(fetchMock.mock.calls.some(([input, init]) => new URL(String(input)).pathname === '/api/leave/requests' && (init as RequestInit).method === 'POST')).toBe(true));
+    const post = fetchMock.mock.calls.find(([input, init]) => new URL(String(input)).pathname === '/api/leave/requests' && (init as RequestInit).method === 'POST');
+    expect(JSON.parse(String((post?.[1] as RequestInit).body))).toMatchObject({ leaveTypeCode: 'cl', startDate: '2026-12-10', endDate: '2026-12-10', reason: 'Personal appointment' });
+    expect(fetchMock.mock.calls.filter(([input]) => new URL(String(input)).pathname === '/api/leave/requests/me').length).toBeGreaterThan(1);
+    expect(screen.queryByRole('heading', { name: 'Apply for leave' })).not.toBeInTheDocument();
+  });
+
+  it('shows an employee-safe contact HR message and disables applications when no policy exists', async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith('/leave/policy')) return json({ policy: { isConfigured: false, approvalStatus: 'proposed', leaveTypes: [] } });
+      if (path.endsWith('/leave/requests/me')) return json({ items: [] });
+      if (path.endsWith('/leave/balances/me')) return json({ year: 2026, balances: [] });
+      if (path.endsWith('/leave/ledger/me')) return json({ items: [] });
+      return json({ items: [] });
+    });
+    render(<LeaveManagement role="employee" />);
+    expect(await screen.findByText('Your leave policy has not been configured yet. Please contact HR.')).toBeInTheDocument();
+    expect(screen.queryByText(/Proposed defaults are not saved yet/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Apply for Leave' })).toBeDisabled();
   });
 });

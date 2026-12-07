@@ -6,11 +6,16 @@ export function buildPayslipPdf(payroll) {
   const money = (value) => `${currency} ${Number(value || 0).toFixed(2)}`;
   const lines = [
     'Shashwat Hardware - PAYSLIP',
+    'TEST / NOT A REAL PAYMENT',
     `Employee: ${employee.name || 'Employee'}`,
     `Employee ID: ${employee.employeeId || 'Not provided'}`,
     `Department: ${employee.department || 'Not provided'}`,
+    `Designation: ${employee.designation || 'Not provided'}`,
     `Salary period: ${payroll.month}`,
-    `Status: ${payroll.status}`,
+    `Payslip number: SHW-${payroll.month}-${payroll._id || 'record'}`,
+    `Payroll status: ${payroll.status}`,
+    'Payment status: Not a salary disbursement',
+    `Generated: ${new Date().toISOString().slice(0, 10)}`,
     `Payable days: ${Number(payroll.payableDays ?? payroll.attendanceSummary?.payableDays ?? 0).toFixed(2)}`,
     '', 'EARNINGS',
     ...(payroll.earnings || []).map((item) => `${item.name}: ${money(item.amount)}`),

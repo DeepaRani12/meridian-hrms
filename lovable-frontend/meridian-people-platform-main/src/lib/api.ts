@@ -143,6 +143,12 @@ export type PayrollRun = { _id: string; month: string; status: 'pending' | 'calc
 export type PayrollRevisionRecord = { _id: string; month: string; revision: number; action: 'recalculated' | 'reversed'; reason: string; actor: string | { name: string; role: ApiUser['role']; employeeId?: string }; snapshot: Record<string, unknown>; createdAt: string };
 export type WorkShiftRecord = { _id: string; name: string; startTime: string; endTime: string; endsNextDay: boolean; breakMinutes: number; gracePeriodMinutes: number; workDays: number[]; isActive: boolean };
 export type ShiftAssignmentRecord = { _id: string; employee: string | { _id: string; name: string; employeeId?: string; department?: string }; shift: WorkShiftRecord; effectiveFrom: string; effectiveTo?: string | null };
+export type MyShiftAssignmentsResponse = { items: ShiftAssignmentRecord[]; currentAssignment: ShiftAssignmentRecord | null; asOfDate: string | null; timeZoneConfigured: boolean };
+export type ShiftChangeRequestRecord = { _id: string; employee: string | { _id: string; name: string; employeeId?: string; department?: string }; currentAssignment: string; currentShift: WorkShiftRecord; requestedShift: WorkShiftRecord; startDate: string; endDate?: string | null; reason: string; attachment?: string | { _id: string; originalName: string; contentType: string }; status: 'pending' | 'processing' | 'approved' | 'rejected' | 'cancelled'; reviewedBy?: { name: string; role: string }; reviewedAt?: string; reviewRemarks?: string; decisionHistory: Array<{ action: string; actor: string | { name: string; role: string }; at: string; remarks?: string }> ; createdAt: string };
+export type NotificationRecord = { _id: string; title: string; message: string; category: 'general' | 'leave' | 'shift' | 'attendance' | 'payroll' | 'holiday' | 'company'; priority: 'normal' | 'important' | 'urgent'; isAnnouncement: boolean; readAt: string | null; startsAt: string; expiresAt?: string | null; createdAt: string };
+export type PaymentStatus = 'pending' | 'processing' | 'paid' | 'failed' | 'cancelled' | 'reversed';
+export type SandboxPayment = { _id: string; payroll: string | { _id: string; month: string; status: string; net: number; currency: string }; employee: string | { _id: string; name: string; employeeId?: string; department?: string }; amountPaise: number; currency: string; status: PaymentStatus; mode: 'test'; provider: 'razorpay'; providerOrderId?: string; providerPaymentId?: string; transactionReference?: string; verifiedAt?: string; failureReason?: string; events?: Array<{ type: string; status: string; note?: string; at: string }> };
+export type SandboxPaymentBatch = { _id: string; month: string; mode: 'test'; provider: 'razorpay'; status: string; currency: string; totals: { totalPaise: number; paid: number; pending: number; processing: number; failed: number; cancelled: number; reversed: number }; payments: SandboxPayment[]; sandboxConfigured: boolean; notice: string; createdAt: string };
 
 export type FaceAction = "check-in" | "check-out";
   export type FaceChallenge = { challengeId: string; action: FaceAction; type: "blink" | "turn_left" | "turn_right"; expiresAt: string };
@@ -480,11 +486,35 @@ export const payrollApi = {
 
 export const shiftApi = {
   list() { return apiRequest<{ items: WorkShiftRecord[] }>('/shifts'); },
+  availableForEmployee() { return apiRequest<{ items: WorkShiftRecord[] }>('/shifts/available'); },
   create(input: Omit<WorkShiftRecord, '_id' | 'isActive'>) { return apiRequest<{ item: WorkShiftRecord }>('/shifts', { method: 'POST', body: JSON.stringify(input) }); },
   deactivate(id: string) { return apiRequest<{ success: true }>(`/shifts/${encodeURIComponent(id)}`, { method: 'DELETE' }); },
   assignments() { return apiRequest<{ items: ShiftAssignmentRecord[] }>('/shift-assignments'); },
-  myAssignments() { return apiRequest<{ items: ShiftAssignmentRecord[] }>('/shifts/me'); },
+  myAssignments() { return apiRequest<MyShiftAssignmentsResponse>('/shift-assignments/me'); },
   assign(input: { employeeId: string; shiftId: string; effectiveFrom: string }) { return apiRequest<{ item: ShiftAssignmentRecord }>('/shift-assignments', { method: 'POST', body: JSON.stringify(input) }); },
+  myChangeRequests() { return apiRequest<{ items: ShiftChangeRequestRecord[] }>('/shift-change-requests/me'); },
+  changeRequests(filters: { status?: string; employeeId?: string; department?: string; shiftId?: string; from?: string; to?: string } = {}) { const query = new URLSearchParams(Object.entries(filters).filter(([, value]) => Boolean(value)) as Array<[string, string]>); return apiRequest<{ items: ShiftChangeRequestRecord[] }>(`/shift-change-requests${query.size ? `?${query}` : ''}`); },
+  requestChange(input: { requestedShiftId: string; startDate: string; endDate?: string | null; reason: string; attachmentId?: string }) { return apiRequest<{ item: ShiftChangeRequestRecord }>('/shift-change-requests', { method: 'POST', body: JSON.stringify(input) }); },
+  cancelChange(id: string) { return apiRequest<{ item: ShiftChangeRequestRecord }>(`/shift-change-requests/${encodeURIComponent(id)}/cancel`, { method: 'POST' }); },
+  decideChange(id: string, decision: 'approve' | 'reject', remarks?: string) { return apiRequest<{ item: ShiftChangeRequestRecord }>(`/shift-change-requests/${encodeURIComponent(id)}/decision`, { method: 'POST', body: JSON.stringify({ decision, ...(remarks ? { remarks } : {}) }) }); },
+};
+
+export const notificationApi = {
+  list(filters: { page?: number; limit?: number; category?: string; read?: boolean } = {}) { const params = new URLSearchParams(); for (const [key, value] of Object.entries(filters)) if (value !== undefined && value !== '') params.set(key, String(value)); return apiRequest<{ items: NotificationRecord[]; total: number; page: number; pages: number; unread: number }>(`/notifications${params.size ? `?${params}` : ''}`); },
+  markRead(id: string) { return apiRequest<{ item: NotificationRecord }>(`/notifications/${encodeURIComponent(id)}/read`, { method: 'PATCH' }); },
+  markAllRead() { return apiRequest<{ updated: number }>('/notifications/read-all', { method: 'POST' }); },
+  announcements() { return apiRequest<{ items: Array<{ _id: string; title: string; message: string; category: string; priority: string; startsAt: string; expiresAt?: string; createdAt: string; recipients: number }> }>('/announcements'); },
+  createAnnouncement(input: { title: string; message: string; category: NotificationRecord['category']; priority: NotificationRecord['priority']; audience: 'all' | 'selected' | 'department' | 'role'; employeeIds?: string[]; departments?: string[]; roles?: ApiUser['role'][]; startsAt?: string; expiresAt?: string | null }) { return apiRequest<{ announcement: { id: string; title: string; recipientCount: number; startsAt: string; expiresAt?: string | null } }>('/announcements', { method: 'POST', body: JSON.stringify(input) }); },
+};
+
+export const paymentApi = {
+  myPayments() { return apiRequest<{ items: SandboxPayment[]; notice: string }>('/payments/me'); },
+  batches() { return apiRequest<{ items: SandboxPaymentBatch[] }>('/payroll-payment-batches'); },
+  createBatch(month: string) { return apiRequest<{ batch: SandboxPaymentBatch }>('/payroll-payment-batches', { method: 'POST', body: JSON.stringify({ month }) }); },
+  batch(id: string) { return apiRequest<{ batch: SandboxPaymentBatch }>(`/payroll-payment-batches/${encodeURIComponent(id)}`); },
+  reconcile(id: string) { return apiRequest<{ batch: SandboxPaymentBatch; notice: string }>(`/payroll-payment-batches/${encodeURIComponent(id)}/reconcile`, { method: 'POST' }); },
+  createOrder(paymentId: string) { return apiRequest<{ checkout: { key: string; orderId: string; amount: number; currency: string; name: string; description: string; prefill: { name?: string; email?: string } }; notice: string }>(`/payroll-payments/${encodeURIComponent(paymentId)}/order`, { method: 'POST' }); },
+  verify(paymentId: string, payload: { razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature: string }) { return apiRequest<{ payment: SandboxPayment; notice: string }>(`/payroll-payments/${encodeURIComponent(paymentId)}/verify`, { method: 'POST', body: JSON.stringify(payload) }); },
 };
 
 export { TOKEN_KEY, UNAUTHORIZED_EVENT };
