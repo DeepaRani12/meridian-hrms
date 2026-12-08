@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
   Activity, ArrowDownRight, ArrowRight, ArrowUpRight, Bell, CalendarDays, CalendarPlus, Fingerprint, ScanFace,
@@ -13,8 +21,6 @@ import { useAuth } from "@/lib/auth-context";
 import { ApiError, employeeApi, notificationApi, type ApiUser, type EmployeeInput } from "@/lib/api";
 import { canManageEmployee, filterDirectoryEmployees, mapBackendEmployee, toDateInputValue, type DirectoryEmployee } from "@/lib/employee-directory";
 import { AttendanceCorrections, AttendanceManagement, EmployeeAttendanceHistory } from "@/components/meridian/attendance";
-import { FingerprintDemo } from "@/components/meridian/fingerprint-demo";
-import { FaceRecognition } from "@/components/meridian/face-recognition";
 import { EmployeePortal } from "@/components/meridian/employee-portal";
 import { DeviceAttendanceAction, DeviceManagement } from "@/components/meridian/device-authentication";
 import { LocationManagement, UserManagement } from "@/components/meridian/management";
@@ -30,6 +36,27 @@ import {
   pageTitles, requests as seedRequests, roleDetails, shifts, workspaceNavigation,
   type MeridianEmployee, type MeridianRequest, type WorkspaceRole,
 } from "@/lib/meridian-data";
+
+const FingerprintDemo = lazy(() =>
+  import("@/components/meridian/fingerprint-demo").then((module) => ({
+    default: module.FingerprintDemo,
+  })),
+);
+const FaceRecognition = lazy(() =>
+  import("@/components/meridian/face-recognition").then((module) => ({
+    default: module.FaceRecognition,
+  })),
+);
+
+function WorkspaceModuleLoading() {
+  return (
+    <section className="rounded-md border border-border bg-card p-8 text-center" aria-busy="true">
+      <p className="text-sm text-muted-foreground" role="status">
+        Loading workspace module…
+      </p>
+    </section>
+  );
+}
 
 const iconMap = {
   "layout-dashboard": LayoutDashboard, users: Users, monitor: Monitor, "map-pin": MapPin,
@@ -432,8 +459,16 @@ export function WorkspaceApp({ role, user, page }: { role: WorkspaceRole; user: 
         {(role === "admin" || role === "hr") && activePage === "profile" ? <AccountSettings user={user} /> : null}
         {(role === "admin" || role === "hr") && activePage === "payroll" ? <PayrollManagement role={role} /> : null}
         {(role === "admin" || role === "hr") && activePage === "shifts" ? <ShiftManagement role={role} /> : null}
-        {activePage === "fingerprint" ? <FingerprintDemo /> : null}
-        {activePage === "face" ? <FaceRecognition user={user} /> : null}
+        {activePage === "fingerprint" ? (
+          <Suspense fallback={<WorkspaceModuleLoading />}>
+            <FingerprintDemo />
+          </Suspense>
+        ) : null}
+        {activePage === "face" ? (
+          <Suspense fallback={<WorkspaceModuleLoading />}>
+            <FaceRecognition user={user} />
+          </Suspense>
+        ) : null}
         {(role === "admin" || role === "hr") && activePage === "notifications" ? <NotificationCenter role={role} /> : null}
         {(role === "admin" || role === "hr") && ["reports", "settings"].includes(activePage) ? <UnconfiguredModule page={activePage} /> : null}
         {(role === "admin" || role === "hr") && activePage === "attendance" ? <div className="space-y-5"><AttendanceManagement role={role} query={search} /><AttendanceCorrections role={role} /></div> : null}
