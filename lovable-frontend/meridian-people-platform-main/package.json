@@ -8,6 +8,7 @@
     "build": "vite build",
     "build:render": "vite build --config vite.render.config.ts",
     "build:dev": "vite build --mode development",
+      "build:static": "vite build --config vite.render.config.ts",
     "preview": "vite preview",
     "lint": "eslint .",
     "format": "prettier --write .",
