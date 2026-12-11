@@ -5,6 +5,7 @@ jest.unstable_mockModule('../models/AttendancePolicy.js', () => ({ default: { fi
 jest.unstable_mockModule('../models/WorkLocation.js', () => ({ default: { exists: mocks.activeOffice } }));
 
 const { getAttendancePolicyStatus } = await import('./attendancePolicy.js');
+const { config } = await import('../config.js');
 
 describe('attendance policy readiness', () => {
   beforeEach(() => {
@@ -17,6 +18,13 @@ describe('attendance policy readiness', () => {
     const status = await getAttendancePolicyStatus();
     expect(status.isConfigured).toBe(true);
     expect(status.issues).toEqual([]);
+  });
+
+  it('uses ATTENDANCE_TIMEZONE when a saved policy has no timezone', async () => {
+    mocks.policyLean.mockResolvedValue({ key: 'company', isConfigured: true, timeZone: '', attendanceMode: 'office_only', maxLocationAccuracyMeters: 100, gracePeriodMinutes: 10, standardDailyHours: 8 });
+    const status = await getAttendancePolicyStatus();
+    expect(status.isConfigured).toBe(true);
+    expect(status.policy.timeZone).toBe(config.attendanceTimezone);
   });
 
   it('does not treat an active office as a configured attendance policy', async () => {
@@ -40,7 +48,7 @@ describe('attendance policy readiness', () => {
     mocks.policyLean.mockResolvedValue({ key: 'company', isConfigured: true, timeZone: 'Mars/Olympus', attendanceMode: null, maxLocationAccuracyMeters: null, gracePeriodMinutes: null, standardDailyHours: null });
     const status = await getAttendancePolicyStatus();
     expect(status.isConfigured).toBe(false);
-    expect(status.issues).toContain('The company timezone is missing or invalid. Use a supported IANA timezone such as Asia/Kolkata.');
+    expect(status.issues).toContain('The company timezone or ATTENDANCE_TIMEZONE fallback is invalid. Use a supported IANA timezone such as Asia/Kolkata.');
     expect(status.issues).toContain('The attendance mode has not been configured.');
   });
 });

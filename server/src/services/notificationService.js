@@ -25,11 +25,11 @@ export async function notifyEmployeeEvent({ employee, title, message, category, 
   return notifyUsers({ recipients: [employee], title, message, category, sourceType, sourceId, idempotencyKey: `${sourceType}:${sourceId}:${event}` });
 }
 
-export async function createAnnouncement({ recipients, title, message, category, priority, startsAt, expiresAt, createdBy }) {
+export async function createAnnouncement({ recipients, title, message, category, priority, audience, startsAt, expiresAt, createdBy }) {
   const announcementGroup = randomUUID();
   const ids = [...new Set(recipients.map(String))];
   await Notification.bulkWrite(ids.map((recipient) => ({ insertOne: { document: {
-    recipient, title, message, category, priority, isAnnouncement: true, announcementGroup,
+    recipient, title, message, category, priority, audience, isAnnouncement: true, announcementGroup,
     idempotencyKey: `announcement:${announcementGroup}:${recipient}`, createdBy,
     startsAt: startsAt || new Date(), expiresAt: expiresAt || null,
   } } })), { ordered: false });

@@ -88,7 +88,7 @@ describe("authenticated application routing", () => {
     expect(localStorage.getItem(TOKEN_KEY)).toBeNull();
   });
 
-  it("shows unavailable reports without fabricated report rows", async () => {
+  it("shows the report error without fabricated report rows", async () => {
     localStorage.setItem(TOKEN_KEY, "saved-token");
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -101,7 +101,8 @@ describe("authenticated application routing", () => {
     await renderRouter("/workspace/admin/overview");
 
     fireEvent.click(await screen.findByRole("link", { name: "Reports & analytics" }));
-    expect(await screen.findByRole("heading", { name: "Reports & analytics is not connected yet" })).toBeInTheDocument();
+    expect(await screen.findByLabelText("From")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Not configured for this test");
     expect(screen.queryByText("Daily attendance report")).not.toBeInTheDocument();
     expect(screen.queryByText("284")).not.toBeInTheDocument();
   });

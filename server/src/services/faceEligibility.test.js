@@ -37,7 +37,13 @@ describe('authenticated face employee eligibility', () => {
     await expect(resolveFaceEmployee({ id: active.id })).resolves.toMatchObject({ ok: false, code: 'employee-id-missing', status: 403 });
   });
 
-  it.each(['admin', 'hr'])('rejects %s from employee-only face enrollment', async (role) => {
+  it('allows an active HR account to use its own face flow', async () => {
+    mocks.select.mockResolvedValue({ ...active, role: 'hr' });
+    await expect(resolveFaceEmployee({ id: active.id })).resolves.toMatchObject({ ok: true, employee: { role: 'hr' } });
+  });
+
+  it('rejects Admin from employee-only face enrollment', async () => {
+    const role = 'admin';
     mocks.select.mockResolvedValue({ ...active, role });
     await expect(resolveFaceEmployee({ id: active.id })).resolves.toMatchObject({ ok: false, code: 'employee-role-required', status: 403 });
   });

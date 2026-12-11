@@ -49,7 +49,7 @@ async function companyCalendarYear() {
 }
 
 export async function getLeavePolicy(_req, res) {
-  const policy = await LeavePolicy.findOne({ key: 'company' }).lean();
+  const policy = await LeavePolicy.findOne({ key: 'company' }).populate('approvedBy', 'name').lean();
   if (!policy) return res.json({ policy: { isConfigured: false, approvalStatus: 'proposed', proposalNotice: 'Initial values are proposed settings pending company approval; statutory compliance has not been determined.', leaveTypes: proposedTypes } });
   const leaveTypes = (policy.leaveTypes || []).map((item) => ({ ...item, annualEntitlementDays: item.annualEntitlementDays ?? item.annualAllowanceDays ?? null, monthlyAccrualDays: item.monthlyAccrualDays ?? 0, carryForwardAllowed: item.carryForwardAllowed ?? false, carryForwardLimitDays: item.carryForwardLimitDays ?? 0, encashmentAllowed: item.encashmentAllowed ?? false, encashmentLimitDays: item.encashmentLimitDays ?? 0, maxBalanceDays: item.maxBalanceDays ?? null, minNoticeDays: item.minNoticeDays ?? 0, attachmentRequired: item.attachmentRequired ?? false, requiresApproval: item.requiresApproval ?? true, balanceTracked: item.balanceTracked ?? Boolean(item.isPaid), isStatutory: item.isStatutory ?? false, isConfigurable: item.isConfigurable ?? true, isActive: item.isActive ?? true }));
   res.json({ policy: { ...policy, approvalStatus: policy.approvalStatus || 'proposed', leaveTypes } });
@@ -57,8 +57,9 @@ export async function getLeavePolicy(_req, res) {
 export async function updateLeavePolicy(req, res) {
   const parsed = z.array(typeSchema).min(1).max(40).refine((items) => new Set(items.map((item) => item.code.toLowerCase())).size === items.length, 'Leave type codes must be unique').safeParse(req.body?.leaveTypes);
   if (!parsed.success) return res.status(400).json({ message: 'Provide valid unique leave types and explicit policy settings' });
-  const policy = await LeavePolicy.findOneAndUpdate({ key: 'company' }, { $set: { isConfigured: true, approvalStatus: 'proposed', leaveTypes: parsed.data.map((item) => ({ ...item, code: item.code.toLowerCase(), annualAllowanceDays: item.annualEntitlementDays })) }, $unset: { approvedBy: 1, approvedAt: 1 } }, { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true });
-  await recordAudit({ actor: req.user.id, action: 'leave-policy.saved-proposed', entityType: 'leave-policy', entityId: 'company', metadata: { leaveTypeCount: policy.leaveTypes.length, approvalStatus: policy.approvalStatus } });
+  const approvedAt = new Date();
+  const policy = await LeavePolicy.findOneAndUpdate({ key: 'company' }, { $set: { isConfigured: true, approvalStatus: 'company_approved', approvedBy: req.user.id, approvedAt, leaveTypes: parsed.data.map((item) => ({ ...item, code: item.code.toLowerCase(), annualAllowanceDays: item.annualEntitlementDays })) }, $unset: { proposalNotice: 1 } }, { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true });
+  await recordAudit({ actor: req.user.id, action: 'leave-policy.saved-approved', entityType: 'leave-policy', entityId: 'company', metadata: { leaveTypeCount: policy.leaveTypes.length, approvalStatus: policy.approvalStatus } });
   res.json({ policy });
 }
 export async function approveLeavePolicy(req, res) {
@@ -121,7 +122,7 @@ export async function employeeLeaveLedger(req, res) {
 }
 
 export async function createLeaveRequest(req, res) {
-  if (req.user.role !== 'employee') return res.status(403).json({ message: 'Only employees may submit leave requests' });
+  if (!['employee', 'hr'].includes(req.user.role)) return res.status(403).json({ message: 'Employees and HR may submit their own leave requests' });
   const parsed = z.object({ leaveTypeCode: z.string().trim().min(2).max(40), startDate: dateSchema, endDate: dateSchema, duration: z.enum(['full', 'half_am', 'half_pm']).default('full'), reason: z.string().trim().min(8).max(1000), attachmentId: z.string().regex(/^[a-f\d]{24}$/i).optional() }).safeParse(req.body);
   if (!parsed.success || parsed.data.endDate < parsed.data.startDate) return res.status(400).json({ message: 'Provide a leave type, valid dates, duration and reason' });
   if (yearOf(parsed.data.startDate) !== yearOf(parsed.data.endDate)) return res.status(400).json({ message: 'Submit separate leave requests for dates in different calendar years so each annual balance is accounted correctly' });
@@ -188,6 +189,8 @@ export async function decideLeave(req, res) {
   if (!parsed.success) return res.status(400).json({ message: 'Choose approve or reject and provide optional remarks' });
   const item = await LeaveRequest.findById(req.params.requestId); if (!item || item.status !== 'pending') return res.status(404).json({ message: 'Pending leave request not found' });
   if (String(item.employee) === String(req.user.id)) return res.status(403).json({ message: 'You cannot approve or reject your own leave request' });
+  const requester = await User.findById(item.employee).select('role');
+  if (requester?.role === 'hr' && req.user.role !== 'admin') return res.status(403).json({ message: 'Only Admin may decide HR leave requests' });
   const policy = await LeavePolicy.findOne({ key: 'company', isConfigured: true }); if (!policy) return res.status(503).json({ message: 'Leave policy is not configured by an Admin' });
   const type = policy.leaveTypes.find((entry) => entry.code === item.leaveTypeCode); if (!type) return res.status(409).json({ message: 'The leave type is no longer configured; resolve the policy history first' });
   if (parsed.data.decision === 'approve' && policy.approvalStatus !== 'company_approved') return res.status(409).json({ message: 'The proposed leave policy must receive explicit company approval before requests can be approved' });
@@ -219,7 +222,7 @@ export async function runLeaveAccrual(req, res) {
   const parsed = z.object({ period: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/) }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'Provide an accrual period as YYYY-MM' });
   const policy = await LeavePolicy.findOne({ key: 'company', isConfigured: true }).lean(); if (!policy || policy.approvalStatus !== 'company_approved') return res.status(409).json({ message: 'Admin must save and explicitly approve the leave policy before accrual' });
-  const [year, month] = parsed.data.period.split('-').map(Number); const employees = await User.find({ role: 'employee', isActive: true }).select('_id').lean(); let created = 0; let skipped = 0;
+  const [year, month] = parsed.data.period.split('-').map(Number); const employees = await User.find({ role: { $in: ['employee', 'hr'] }, isActive: true }).select('_id').lean(); let created = 0; let skipped = 0;
   for (const employee of employees) for (const type of policy.leaveTypes.filter((item) => item.isActive && item.balanceTracked && item.isPaid)) {
     const monthlyAccrual = Number(type.monthlyAccrualDays || 0);
     const monthlyKey = `accrual:${employee._id}:${type.code}:${parsed.data.period}`;
@@ -316,7 +319,7 @@ export async function deactivateHoliday(req, res) {
 }
 
 export async function createOvertimeRequest(req, res) {
-  if (req.user.role !== 'employee') return res.status(403).json({ message: 'Only employees may request overtime' });
+  if (!['employee', 'hr'].includes(req.user.role)) return res.status(403).json({ message: 'Employees and HR may submit their own overtime requests' });
   const parsed = z.object({ date: dateSchema, hours: z.number().finite().min(0.25).max(24), reason: z.string().trim().min(8).max(1000) }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'Provide a valid date, requested hours and reason' });
   const policy = await PayrollSettings.findOne({ key: 'default', isConfigured: true }); if (!policy || !policy.overtimeEnabled) return res.status(503).json({ message: 'The company has not configured an overtime request policy' });
@@ -327,6 +330,10 @@ export async function listOvertime(_req, res) { res.json({ items: await Overtime
 export async function decideOvertime(req, res) {
   const parsed = z.object({ decision: z.enum(['approve', 'reject']) }).safeParse(req.body); if (!parsed.success) return res.status(400).json({ message: 'Choose approve or reject' });
   const policy = await PayrollSettings.findOne({ key: 'default', isConfigured: true }); if (!policy || !policy.overtimeEnabled) return res.status(503).json({ message: 'The company has not configured an overtime request policy' });
-  const item = await OvertimeRequest.findOneAndUpdate({ _id: req.params.requestId, status: 'pending' }, { $set: { status: parsed.data.decision === 'approve' ? 'approved' : 'rejected', reviewedBy: req.user.id, reviewedAt: new Date() } }, { new: true }); if (!item) return res.status(404).json({ message: 'Pending overtime request not found' });
+  const pending = await OvertimeRequest.findOne({ _id: req.params.requestId, status: 'pending' }); if (!pending) return res.status(404).json({ message: 'Pending overtime request not found' });
+  if (String(pending.employee) === String(req.user.id)) return res.status(403).json({ message: 'You cannot approve or reject your own overtime request' });
+  const requester = await User.findById(pending.employee).select('role');
+  if (requester?.role === 'hr' && req.user.role !== 'admin') return res.status(403).json({ message: 'Only Admin may decide HR overtime requests' });
+  const item = await OvertimeRequest.findOneAndUpdate({ _id: pending.id, status: 'pending' }, { $set: { status: parsed.data.decision === 'approve' ? 'approved' : 'rejected', reviewedBy: req.user.id, reviewedAt: new Date() } }, { new: true }); if (!item) return res.status(404).json({ message: 'Pending overtime request not found' });
   await recordAudit({ actor: req.user.id, subject: item.employee, action: `overtime.${parsed.data.decision === 'approve' ? 'approved' : 'rejected'}`, entityType: 'overtime-request', entityId: String(item.id), metadata: { date: item.date, hours: item.hours } }); res.json({ item });
 }

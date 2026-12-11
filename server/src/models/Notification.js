@@ -6,6 +6,7 @@ const schema = new mongoose.Schema({
   message: { type: String, required: true, trim: true, maxlength: 4000 },
   category: { type: String, enum: ['general', 'leave', 'shift', 'attendance', 'payroll', 'holiday', 'company'], required: true },
   priority: { type: String, enum: ['normal', 'important', 'urgent'], default: 'normal' },
+  audience: { type: String, enum: ['all', 'hr', 'employee', 'admin', 'specific', 'selected', 'department', 'role'] },
   isAnnouncement: { type: Boolean, default: false, index: true },
   announcementGroup: { type: String },
   sourceType: { type: String, maxlength: 60 },

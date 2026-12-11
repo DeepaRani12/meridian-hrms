@@ -3,16 +3,17 @@ import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 const mocks = {
   profileFindOneAndUpdate: jest.fn(), profileFindOne: jest.fn(), profileDeleteOne: jest.fn(), profileFind: jest.fn(),
   challengeCreate: jest.fn(), challengeFindOneAndUpdate: jest.fn(), attendanceFindOne: jest.fn(),
-  policyFindOne: jest.fn(), attemptCreate: jest.fn(), userFindOne: jest.fn(),
+  policyFindOne: jest.fn(), attemptCreate: jest.fn(), userFindOne: jest.fn(), userFind: jest.fn(), userCount: jest.fn(),
+  attendanceList: jest.fn(), profileList: jest.fn(),
   encryptDescriptors: jest.fn(), decryptDescriptors: jest.fn(), matchDescriptor: jest.fn(),
   recordAttendancePunch: jest.fn(), evaluateLocation: jest.fn(), recordAudit: jest.fn(), getPolicyStatus: jest.fn(), resolveFaceEmployee: jest.fn(),
 };
 
-jest.unstable_mockModule('../models/User.js', () => ({ default: { findOne: mocks.userFindOne } }));
+jest.unstable_mockModule('../models/User.js', () => ({ default: { findOne: mocks.userFindOne, find: mocks.userFind, countDocuments: mocks.userCount } }));
 jest.unstable_mockModule('../models/FaceProfile.js', () => ({ default: { findOneAndUpdate: mocks.profileFindOneAndUpdate, findOne: mocks.profileFindOne, deleteOne: mocks.profileDeleteOne, find: mocks.profileFind } }));
 jest.unstable_mockModule('../models/FaceChallenge.js', () => ({ default: { create: mocks.challengeCreate, findOneAndUpdate: mocks.challengeFindOneAndUpdate } }));
 jest.unstable_mockModule('../models/FaceAttemptLog.js', () => ({ default: { create: mocks.attemptCreate } }));
-jest.unstable_mockModule('../models/Attendance.js', () => ({ default: { findOne: mocks.attendanceFindOne } }));
+jest.unstable_mockModule('../models/Attendance.js', () => ({ default: { findOne: mocks.attendanceFindOne, find: mocks.attendanceList } }));
 jest.unstable_mockModule('../models/AttendancePolicy.js', () => ({ default: { findOne: mocks.policyFindOne } }));
 jest.unstable_mockModule('../services/faceService.js', () => ({ encryptDescriptors: mocks.encryptDescriptors, decryptDescriptors: mocks.decryptDescriptors, matchDescriptor: mocks.matchDescriptor }));
 jest.unstable_mockModule('../services/attendanceService.js', () => ({ attendanceAction: (item) => !item ? 'check-in' : item.checkOut ? null : 'check-out', recordAttendancePunch: mocks.recordAttendancePunch }));
@@ -22,7 +23,7 @@ jest.unstable_mockModule('../services/attendancePolicy.js', () => ({ getAttendan
 jest.unstable_mockModule('../services/faceEligibility.js', () => ({ resolveFaceEmployee: mocks.resolveFaceEmployee }));
 
 const { config } = await import('../config.js');
-const { FACE_MODEL_VERSION, enroll, challenge, verifyAttendance, removeMe, validateFaceAttendanceRequest } = await import('./faceController.js');
+const { FACE_MODEL_VERSION, enroll, challenge, verifyAttendance, removeMe, summary, validateFaceAttendanceRequest } = await import('./faceController.js');
 
 const employee = { id: '507f1f77bcf86cd799439011', employeeId: 'EMP001', role: 'employee', isActive: true };
 const descriptors = Array.from({ length: 5 }, () => Array(128).fill(0.1));
@@ -52,6 +53,45 @@ describe('basic face enrollment and attendance API', () => {
     mocks.recordAttendancePunch.mockResolvedValue({ action: 'check-in', attendance: { id: 'attendance-1' } });
     mocks.recordAudit.mockResolvedValue({});
     mocks.attemptCreate.mockResolvedValue({});
+    const chain = (result) => ({ select: jest.fn().mockReturnThis(), sort: jest.fn().mockReturnThis(), skip: jest.fn().mockReturnThis(), limit: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue(result) });
+    mocks.userFind.mockImplementation(() => chain([]));
+    mocks.userCount.mockResolvedValue(0);
+    mocks.profileList.mockImplementation(() => chain([]));
+    mocks.profileFind.mockImplementation(() => chain([]));
+    mocks.attendanceList.mockImplementation(() => chain([]));
+  });
+
+  it('returns an HR-scoped paginated summary with no face template fields', async () => {
+    const chain = (result) => ({ select: jest.fn().mockReturnThis(), sort: jest.fn().mockReturnThis(), skip: jest.fn().mockReturnThis(), limit: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue(result) });
+    const user = { _id: '507f1f77bcf86cd799439011', name: 'Employee One', employeeId: 'EMP001', department: 'Ops' };
+    const userQuery = chain([user]);
+    mocks.userFind.mockReturnValue(userQuery);
+    mocks.userCount.mockResolvedValue(1);
+    mocks.profileFind.mockImplementation(() => chain([{ employee: user._id, enrolledAt: new Date('2026-01-01'), isActive: true, descriptors: 'secret', consentVersion: 'consent-v1', modelVersion: FACE_MODEL_VERSION }]));
+    mocks.attendanceList.mockImplementation(() => chain([{ employee: user._id, date: '2026-01-02', checkIn: new Date('2026-01-02T03:00:00Z'), checkOut: null, method: 'face', checkInMethod: 'face', checkOutMethod: null, matchDistance: 0.01 }]));
+    const res = response();
+    await summary({ user: { role: 'hr' }, query: { from: '2026-01-01', to: '2026-01-31', employee: 'EMP001', page: '2', limit: '5' } }, res);
+    expect(mocks.userFind).toHaveBeenCalledWith({ role: 'employee', employeeId: 'EMP001' });
+    expect(userQuery.skip).toHaveBeenCalledWith(5);
+    const payload = res.json.mock.calls[0][0];
+    expect(payload).toMatchObject({ total: 1, page: 2, limit: 5, pages: 1, items: [{ enrolled: true, attendance: [{ date: '2026-01-02', method: 'face' }] }] });
+    expect(JSON.stringify(payload)).not.toMatch(/descriptor|consent|distance|template|image/i);
+  });
+
+  it('includes HR accounts in Admin summaries and rejects invalid paging', async () => {
+    const res = response();
+    await summary({ user: { role: 'admin' }, query: { page: '1', limit: '20' } }, res);
+    expect(mocks.userFind).toHaveBeenCalledWith({ role: { $in: ['employee', 'hr'] } });
+    const invalid = response();
+    await summary({ user: { role: 'admin' }, query: { limit: '101' } }, invalid);
+    expect(invalid.status).toHaveBeenCalledWith(400);
+  });
+
+  it('returns 403 for employees attempting to view the face summary', async () => {
+    const res = response();
+    await summary({ user: { role: 'employee' }, query: {} }, res);
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(mocks.userFind).not.toHaveBeenCalled();
   });
 
   it('matches the documented face attendance request keys and reports each invalid field without values', () => {

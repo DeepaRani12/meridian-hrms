@@ -51,7 +51,7 @@ describe('employee attendance actions', () => {
     expect(await screen.findByRole('tab', { name: 'Face enrollment' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Punch In' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Punch Out' })).toBeDisabled();
-    expect(screen.getByText(/not presentation-attack detection/)).toBeInTheDocument();
+    expect(screen.getByText(/do not provide strong protection against replay/)).toBeInTheDocument();
     const paths = fetchMock.mock.calls.map(([input]) => new URL(String(input)).pathname);
     expect(paths).toContain('/api/face/status/me');
     expect(paths.some((path) => path.endsWith('/face/enroll') || path.endsWith('/face/verify-attendance'))).toBe(false);

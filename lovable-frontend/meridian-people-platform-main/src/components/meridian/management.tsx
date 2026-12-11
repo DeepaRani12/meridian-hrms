@@ -47,6 +47,8 @@ export function LocationManagement({ role }: { role: 'admin' | 'hr' }) {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [location, setLocation] = useState({ name: '', type: 'office' as 'office' | 'client_site', latitude: '', longitude: '', radiusMeters: '100' });
+  const [editingLocationId, setEditingLocationId] = useState('');
+  const [editValues, setEditValues] = useState({ name: '', type: 'office' as 'office' | 'client_site', latitude: '', longitude: '', radiusMeters: '100' });
   const [policyForm, setPolicyForm] = useState({ timeZone: '', attendanceMode: '' as '' | 'office_only' | 'office_or_approved_outdoor', maxLocationAccuracyMeters: '', gracePeriodMinutes: '', standardDailyHours: '' });
   const [assignment, setAssignment] = useState({ employeeId: '', locationId: '', startsAt: '', endsAt: '', purpose: '' });
   const [assignments, setAssignments] = useState<unknown[]>([]);
@@ -73,6 +75,31 @@ export function LocationManagement({ role }: { role: 'admin' | 'hr' }) {
       await locationApi.create({ name: location.name, type: location.type, latitude: Number(location.latitude), longitude: Number(location.longitude), radiusMeters: Number(location.radiusMeters) });
       setLocation({ name: '', type: 'office', latitude: '', longitude: '', radiusMeters: '100' });
       setNotice('Location saved.'); await load();
+    } catch (cause) { setError(errorMessage(cause)); }
+    finally { setBusy(false); }
+  }
+
+  function selectLocationForEditing(id: string) {
+    setEditingLocationId(id);
+    const selected = locations.find((item) => item._id === id);
+    setEditValues(selected
+      ? { name: selected.name, type: selected.type, latitude: String(selected.latitude), longitude: String(selected.longitude), radiusMeters: String(selected.radiusMeters) }
+      : { name: '', type: 'office', latitude: '', longitude: '', radiusMeters: '100' });
+  }
+
+  async function updateLocation(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editingLocationId) return;
+    const latitude = Number(editValues.latitude);
+    const longitude = Number(editValues.longitude);
+    const radiusMeters = Number(editValues.radiusMeters);
+    if (![latitude, longitude, radiusMeters].every(Number.isFinite)) { setError('Enter valid coordinates and a radius.'); return; }
+    setBusy(true); setError(''); setNotice('');
+    try {
+      await locationApi.update(editingLocationId, { name: editValues.name, type: editValues.type, latitude, longitude, radiusMeters });
+      setNotice('Location updated.');
+      selectLocationForEditing('');
+      await load();
     } catch (cause) { setError(errorMessage(cause)); }
     finally { setBusy(false); }
   }
@@ -111,6 +138,17 @@ export function LocationManagement({ role }: { role: 'admin' | 'hr' }) {
       {error && <p role="alert" className="m-5 rounded-sm bg-meridian-red/10 p-3 text-sm text-meridian-red">{error}</p>}{notice && <p role="status" className="mx-5 mt-4 text-sm text-meridian-green">{notice}</p>}
       {loading ? <p role="status" className="p-8 text-center text-sm text-muted-foreground">Loading locations…</p> : locations.length === 0 ? <p className="p-6 text-sm text-muted-foreground">No work locations have been configured.</p> : <div className="overflow-x-auto"><table className="meridian-table min-w-[640px]"><thead><tr><th>NAME</th><th>TYPE</th><th>COORDINATES</th><th>RADIUS</th><th>STATUS</th>{admin && <th />}</tr></thead><tbody>{locations.map((item) => <tr key={item._id}><td className="font-bold">{item.name}</td><td>{item.type === 'office' ? 'Office' : 'Client site'}</td><td>{item.latitude.toFixed(5)}, {item.longitude.toFixed(5)}</td><td>{item.radiusMeters} m</td><td>{item.isActive ? 'Active' : 'Inactive'}</td>{admin && <td>{item.isActive && <Button size="sm" variant="outline" disabled={busy} onClick={() => void deactivate(item._id)}>Deactivate</Button>}</td>}</tr>)}</tbody></table></div>}
       {admin && <form onSubmit={(event) => void createLocation(event)} className="grid gap-3 border-t border-border p-5 sm:grid-cols-2 lg:grid-cols-5"><label className="grid gap-2 text-sm font-bold">Location name<Input required minLength={2} value={location.name} onChange={(event) => setLocation({ ...location, name: event.target.value })} /></label><label className="grid gap-2 text-sm font-bold">Type<select className="meridian-input" value={location.type} onChange={(event) => setLocation({ ...location, type: event.target.value as 'office' | 'client_site' })}><option value="office">Office</option><option value="client_site">Client site</option></select></label><label className="grid gap-2 text-sm font-bold">Latitude<Input required type="number" min="-90" max="90" step="any" value={location.latitude} onChange={(event) => setLocation({ ...location, latitude: event.target.value })} /></label><label className="grid gap-2 text-sm font-bold">Longitude<Input required type="number" min="-180" max="180" step="any" value={location.longitude} onChange={(event) => setLocation({ ...location, longitude: event.target.value })} /></label><div className="flex gap-2"><label className="grid min-w-0 flex-1 gap-2 text-sm font-bold">Radius (m)<Input required type="number" min="10" max="5000" value={location.radiusMeters} onChange={(event) => setLocation({ ...location, radiusMeters: event.target.value })} /></label><Button className="self-end" disabled={busy}>{busy ? 'Saving…' : 'Add'}</Button></div></form>}
+      {admin && locations.length > 0 && <form onSubmit={(event) => void updateLocation(event)} className="grid gap-3 border-t border-border p-5 sm:grid-cols-2 lg:grid-cols-5">
+        <label className="grid gap-2 text-sm font-bold sm:col-span-2">Location to edit<select className="meridian-input" value={editingLocationId} onChange={(event) => selectLocationForEditing(event.target.value)}><option value="">Select a location</option>{locations.map((item) => <option key={item._id} value={item._id}>{item.name} · {item.type}</option>)}</select></label>
+        {editingLocationId && <>
+          <label className="grid gap-2 text-sm font-bold">Name<Input required minLength={2} value={editValues.name} onChange={(event) => setEditValues({ ...editValues, name: event.target.value })} /></label>
+          <label className="grid gap-2 text-sm font-bold">Type<select className="meridian-input" value={editValues.type} onChange={(event) => setEditValues({ ...editValues, type: event.target.value as 'office' | 'client_site' })}><option value="office">Office</option><option value="client_site">Client site</option></select></label>
+          <label className="grid gap-2 text-sm font-bold">Latitude<Input required type="number" min="-90" max="90" step="any" value={editValues.latitude} onChange={(event) => setEditValues({ ...editValues, latitude: event.target.value })} /></label>
+          <label className="grid gap-2 text-sm font-bold">Longitude<Input required type="number" min="-180" max="180" step="any" value={editValues.longitude} onChange={(event) => setEditValues({ ...editValues, longitude: event.target.value })} /></label>
+          <label className="grid gap-2 text-sm font-bold">Radius (m)<Input required type="number" min="10" max="5000" value={editValues.radiusMeters} onChange={(event) => setEditValues({ ...editValues, radiusMeters: event.target.value })} /></label>
+          <div className="flex items-end gap-2"><Button disabled={busy}>{busy ? 'Saving…' : 'Save location'}</Button><Button type="button" variant="outline" disabled={busy} onClick={() => selectLocationForEditing('')}>Cancel</Button></div>
+        </>}
+      </form>}
     </section>
 
     {admin && <section className="rounded-md border border-border bg-card"><header className="border-b border-border px-5 py-4"><h2 className="font-bold">Attendance policy</h2><p className="mt-1 text-sm text-muted-foreground">Required before device-authenticated attendance is enabled. These are company choices, not prefilled assumptions.</p></header><form onSubmit={(event) => void savePolicy(event)} className="grid gap-4 p-5 sm:grid-cols-2 lg:grid-cols-3"><label className="grid gap-2 text-sm font-bold">Company timezone<Input required value={policyForm.timeZone} onChange={(event) => setPolicyForm({ ...policyForm, timeZone: event.target.value })} placeholder="e.g. Asia/Kolkata" /></label><label className="grid gap-2 text-sm font-bold">Allowed work mode<select className="meridian-input" required value={policyForm.attendanceMode} onChange={(event) => setPolicyForm({ ...policyForm, attendanceMode: event.target.value as typeof policyForm.attendanceMode })}><option value="">Select policy</option><option value="office_only">Office locations only</option><option value="office_or_approved_outdoor">Office or approved outdoor assignment</option></select></label><label className="grid gap-2 text-sm font-bold">Maximum GPS accuracy (m)<Input required type="number" min="10" max="1000" value={policyForm.maxLocationAccuracyMeters} onChange={(event) => setPolicyForm({ ...policyForm, maxLocationAccuracyMeters: event.target.value })} /></label><label className="grid gap-2 text-sm font-bold">Arrival grace period (minutes)<Input required type="number" min="0" max="240" value={policyForm.gracePeriodMinutes} onChange={(event) => setPolicyForm({ ...policyForm, gracePeriodMinutes: event.target.value })} /></label><label className="grid gap-2 text-sm font-bold">Standard daily hours<Input required type="number" min="1" max="24" step="0.25" value={policyForm.standardDailyHours} onChange={(event) => setPolicyForm({ ...policyForm, standardDailyHours: event.target.value })} /></label><div className="flex items-end"><Button disabled={busy}>{busy ? 'Saving…' : policy?.isConfigured ? 'Update policy' : 'Configure policy'}</Button></div></form></section>}

@@ -20,6 +20,8 @@ import * as workforceModule from "./controllers/workforceController.js";
 import * as shiftsModule from "./controllers/shiftController.js";
 import * as notificationsModule from './controllers/notificationController.js';
 import * as paymentModule from './controllers/paymentController.js';
+import * as setupModule from './controllers/setupController.js';
+import * as reportModule from './controllers/reportController.js';
 
 // Express 4 does not forward rejected async-handler promises to error middleware.
 const withAsyncErrors = (controller) => Object.fromEntries(Object.entries(controller).map(([name, handler]) => [name,
@@ -38,6 +40,8 @@ const workforce = withAsyncErrors(workforceModule);
 const shifts = withAsyncErrors(shiftsModule);
 const notifications = withAsyncErrors(notificationsModule);
 const payments = withAsyncErrors(paymentModule);
+const setup = withAsyncErrors(setupModule);
+const reports = withAsyncErrors(reportModule);
 const app = express();
 app.use(helmet());
 // Keep local development origins explicit and exact. Production origins must be
@@ -142,6 +146,8 @@ app.post('/api/attendance/device/options', authLimiter, devices.attendanceOption
 app.post('/api/attendance/device/verify', authLimiter, devices.verifyAttendance);
 app.get('/api/attendance/policy', locations.getPolicy);
 app.patch('/api/attendance/policy', allow('admin'), locations.updatePolicy);
+app.get('/api/setup/status', allow('admin'), setup.status);
+app.get('/api/reports/attendance', allow('admin', 'hr'), reports.attendanceReport);
 app.get('/api/locations', allow('admin', 'hr'), locations.listLocations);
 app.post('/api/locations', allow('admin'), locations.createLocation);
 app.patch('/api/locations/:locationId', allow('admin'), locations.updateLocation);
@@ -163,22 +169,22 @@ app.post('/api/payroll/:month/finalize', allow('admin'), payroll.finalizeRun);
 app.post('/api/payroll/:payrollId/reverse', allow('admin'), payroll.reversePayroll);
 app.get('/api/payroll/:payrollId/revisions', allow('admin', 'hr'), payroll.payrollRevisions);
 app.get('/api/payroll/:payrollId/payslip', payroll.downloadPayslip);
-app.get('/api/payroll/me', allow('employee'), payroll.myPayslips);
+app.get('/api/payroll/me', allow('employee', 'hr'), payroll.myPayslips);
 app.get('/api/leave/policy', allow('admin', 'hr', 'employee'), workforce.getLeavePolicy);
 app.patch('/api/leave/policy', allow('admin'), workforce.updateLeavePolicy);
 app.post('/api/leave/policy/approve', allow('admin'), workforce.approveLeavePolicy);
-app.post('/api/leave/attachments', allow('employee'), express.raw({ type: ['application/pdf', 'image/jpeg', 'image/png'], limit: '5mb' }), workforce.createLeaveAttachment);
+app.post('/api/leave/attachments', allow('employee', 'hr'), express.raw({ type: ['application/pdf', 'image/jpeg', 'image/png'], limit: '5mb' }), workforce.createLeaveAttachment);
 app.get('/api/leave/attachments/:attachmentId', workforce.downloadLeaveAttachment);
-app.get('/api/leave/calendar/days', allow('employee'), workforce.previewLeaveDays);
-app.get('/api/leave/balances/me', allow('employee'), workforce.myLeaveBalance);
+app.get('/api/leave/calendar/days', allow('employee', 'hr'), workforce.previewLeaveDays);
+app.get('/api/leave/balances/me', allow('employee', 'hr'), workforce.myLeaveBalance);
 app.get('/api/leave/balances', allow('admin', 'hr'), workforce.listLeaveBalances);
-app.get('/api/leave/ledger/me', allow('employee'), workforce.myLeaveLedger);
+app.get('/api/leave/ledger/me', allow('employee', 'hr'), workforce.myLeaveLedger);
 app.get('/api/leave/balances/:employeeId/ledger', allow('admin', 'hr'), workforce.employeeLeaveLedger);
 app.post('/api/leave/balances/:employeeId/adjustments', allow('admin'), workforce.adjustLeaveBalance);
 app.post('/api/leave/accruals', allow('admin'), workforce.runLeaveAccrual);
-app.post('/api/leave/requests', allow('employee'), workforce.createLeaveRequest);
-app.get('/api/leave/requests/me', allow('employee'), workforce.listMyLeave);
-app.post('/api/leave/requests/:requestId/cancel', allow('employee'), workforce.cancelMyLeave);
+app.post('/api/leave/requests', allow('employee', 'hr'), workforce.createLeaveRequest);
+app.get('/api/leave/requests/me', allow('employee', 'hr'), workforce.listMyLeave);
+app.post('/api/leave/requests/:requestId/cancel', allow('employee', 'hr'), workforce.cancelMyLeave);
 app.get('/api/leave/requests', allow('admin', 'hr'), workforce.listLeave);
 app.post('/api/leave/requests/:requestId/decision', allow('admin', 'hr'), workforce.decideLeave);
 app.get('/api/leave/calendars', allow('admin', 'hr'), workforce.listHolidayCalendars);
@@ -189,8 +195,8 @@ app.get('/api/leave/holidays', allow('admin', 'hr'), workforce.listHolidays);
 app.post('/api/leave/holidays', allow('admin'), workforce.createHoliday);
 app.patch('/api/leave/holidays/:holidayId', allow('admin'), workforce.updateHoliday);
 app.delete('/api/leave/holidays/:holidayId', allow('admin'), workforce.deactivateHoliday);
-app.post('/api/overtime/requests', allow('employee'), workforce.createOvertimeRequest);
-app.get('/api/overtime/requests/me', allow('employee'), workforce.listMyOvertime);
+app.post('/api/overtime/requests', allow('employee', 'hr'), workforce.createOvertimeRequest);
+app.get('/api/overtime/requests/me', allow('employee', 'hr'), workforce.listMyOvertime);
 app.get('/api/overtime/requests', allow('admin', 'hr'), workforce.listOvertime);
 app.post('/api/overtime/requests/:requestId/decision', allow('admin', 'hr'), workforce.decideOvertime);
 app.get('/api/shifts/me', allow('employee'), shifts.myAssignments);
@@ -222,11 +228,12 @@ app.post("/api/face/enroll", authLimiter, face.enroll);
 app.delete("/api/face/enroll/me", face.removeMe);
 app.delete(
   "/api/face/enroll/:employeeId",
-  allow("admin", "hr"),
+  allow("admin"),
   face.removeEmployee,
 );
 app.get("/api/face/status/me", face.statusMe);
 app.get("/api/face/status", allow("admin", "hr"), face.statusList);
+app.get("/api/face/summary", allow("admin", "hr"), face.summary);
 app.post("/api/face/challenge", authLimiter, face.challenge);
 app.post("/api/face/verify-attendance", authLimiter, face.verifyAttendance);
 app.get("/api/face/attempts", allow("admin", "hr"), face.attempts);

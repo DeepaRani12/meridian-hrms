@@ -156,6 +156,9 @@ export type FaceStatus = { enrolled: boolean; storedEnrollment?: boolean; availa
 export type FaceAttendanceResult = { success: true; action: FaceAction; serverTimestamp: string; attendance: BackendAttendance };
 export type FaceAttempt = { _id: string; employee?: { _id?: string; name: string; employeeId?: string }; success: boolean; reason?: string; createdAt: string };
 export type FaceStatusEmployee = BackendEmployee & { enrolled: boolean; storedEnrollment?: boolean; available?: boolean; status: FaceStatus["status"]; enrolledAt: string | null };
+export type FaceSummaryAttendance = { date: string; checkIn: string | null; checkOut: string | null; method: AttendanceMethod; checkInMethod: AttendanceMethod | null; checkOutMethod: AttendanceMethod | null };
+export type FaceSummaryEmployee = { user: { id: string; name: string; employeeId: string | null; department: string | null }; enrolled: boolean; enrolledAt: string | null; attendance: FaceSummaryAttendance[] };
+export type FaceSummaryResponse = { available: boolean; items: FaceSummaryEmployee[]; total: number; page: number; limit: number; pages: number };
 export type FaceAttemptListResponse = { items: FaceAttempt[]; total: number; page: number; pages: number };
 
 export type AttendanceListFilters = {
@@ -202,6 +205,9 @@ export type WorkLocationInput = {
   radiusMeters: number;
   isActive?: boolean;
 };
+export type SetupStatusItem = { key: string; label: string; complete: boolean; page: string; detail: string };
+export type AttendanceReportRow = { employeeId: string; name: string; employeeCode: string; role: ApiUser['role']; department: string; present: number; absent: number; late: number; leave: number; overtimeHours: number; attendancePercent: number; scheduledDays: number };
+export type AttendanceReportDay = { date: string; present: number; absent: number; late: number; leave: number; overtimeHours: number; attendancePercent: number; scheduledDays: number };
 
 export class ApiError extends Error {
   constructor(message: string, public readonly status: number) {
@@ -347,6 +353,7 @@ export const faceApi = {
   },
   statusMe() { return apiRequest<FaceStatus>("/face/status/me"); },
   statusList() { return apiRequest<{ available: boolean; items: FaceStatusEmployee[] }>("/face/status"); },
+  summary(filters: { from?: string; to?: string; employee?: string; page?: number; limit?: number } = {}) { const params = new URLSearchParams(Object.entries(filters).filter(([, value]) => value !== undefined && value !== '') as Array<[string, string]>); return apiRequest<FaceSummaryResponse>(`/face/summary${params.size ? `?${params}` : ''}`); },
   remove(employeeId?: string) {
     return apiRequest<{ success: true }>(employeeId ? `/face/enroll/${encodeURIComponent(employeeId)}` : "/face/enroll/me", { method: "DELETE" });
   },
@@ -393,6 +400,7 @@ export const locationApi = {
   },
   list() { return apiRequest<{ items: Array<WorkLocationInput & { _id: string; isActive: boolean }> }>("/locations"); },
   create(input: WorkLocationInput) { return apiRequest<{ item: WorkLocationInput & { _id: string } }>("/locations", { method: "POST", body: JSON.stringify(input) }); },
+  update(id: string, input: Partial<WorkLocationInput>) { return apiRequest<{ item: WorkLocationInput & { _id: string; isActive: boolean } }>(`/locations/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(input) }); },
   deactivate(id: string) { return apiRequest<{ success: true }>(`/locations/${encodeURIComponent(id)}`, { method: "DELETE" }); },
   assignments() { return apiRequest<{ items: unknown[] }>("/work-assignments"); },
   createAssignment(input: { employeeId: string; locationId: string; startsAt: string; endsAt: string; purpose: string }) {
@@ -403,6 +411,25 @@ export const locationApi = {
 export const dashboardApi = {
   overview() {
     return apiRequest<{ totalEmployees: number; activeEmployees: number; presentToday: number | null; attendancePolicyConfigured: boolean; faceMatchingAvailable?: boolean; faceEnrolled: number; failedAttemptsToday: number; recent: BackendAttendance[] }>("/dashboard");
+  },
+};
+
+export const setupApi = {
+  status() { return apiRequest<{ items: SetupStatusItem[] }>("/setup/status"); },
+};
+
+export const reportApi = {
+  attendance(from: string, to: string, department?: string, trendEmployeeId?: string) {
+    const params = new URLSearchParams({ from, to });
+    if (department) params.set("department", department);
+    if (trendEmployeeId) params.set("trendEmployeeId", trendEmployeeId);
+    return apiRequest<{
+      rows: AttendanceReportRow[];
+      daily: AttendanceReportDay[];
+      employeeDaily: Array<{ employeeId: string; name: string; department: string; daily: AttendanceReportDay[] }>;
+      departments: string[];
+      range: { from: string; to: string };
+    }>(`/reports/attendance?${params}`);
   },
 };
 
@@ -504,7 +531,7 @@ export const notificationApi = {
   markRead(id: string) { return apiRequest<{ item: NotificationRecord }>(`/notifications/${encodeURIComponent(id)}/read`, { method: 'PATCH' }); },
   markAllRead() { return apiRequest<{ updated: number }>('/notifications/read-all', { method: 'POST' }); },
   announcements() { return apiRequest<{ items: Array<{ _id: string; title: string; message: string; category: string; priority: string; startsAt: string; expiresAt?: string; createdAt: string; recipients: number }> }>('/announcements'); },
-  createAnnouncement(input: { title: string; message: string; category: NotificationRecord['category']; priority: NotificationRecord['priority']; audience: 'all' | 'selected' | 'department' | 'role'; employeeIds?: string[]; departments?: string[]; roles?: ApiUser['role'][]; startsAt?: string; expiresAt?: string | null }) { return apiRequest<{ announcement: { id: string; title: string; recipientCount: number; startsAt: string; expiresAt?: string | null } }>('/announcements', { method: 'POST', body: JSON.stringify(input) }); },
+  createAnnouncement(input: { title: string; message: string; category: NotificationRecord['category']; priority: NotificationRecord['priority']; audience: 'all' | 'hr' | 'employee' | 'admin' | 'specific' | 'selected' | 'department' | 'role'; userIds?: string[]; employeeIds?: string[]; departments?: string[]; roles?: ApiUser['role'][]; startsAt?: string; expiresAt?: string | null }) { return apiRequest<{ announcement: { id: string; title: string; recipientCount: number; startsAt: string; expiresAt?: string | null } }>('/announcements', { method: 'POST', body: JSON.stringify(input) }); },
 };
 
 export const paymentApi = {
