@@ -14,6 +14,7 @@ export const config = {
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '1d',
   clientUrl: process.env.CLIENT_URL || (isProduction ? '' : 'http://localhost:8080'),
   allowedOrigins: (process.env.CORS_ORIGINS || '').split(',').map((origin) => origin.trim()).filter(Boolean),
+  desktopCorsOrigin: process.env.DESKTOP_CORS_ORIGIN?.trim() || '',
   webauthnRpId: process.env.WEBAUTHN_RP_ID || (isProduction ? '' : 'localhost'),
   webauthnRpName: process.env.WEBAUTHN_RP_NAME || 'Shashwat Hardware',
   webauthnOrigins: (process.env.WEBAUTHN_ORIGINS || process.env.CLIENT_URL || (isProduction ? '' : 'http://localhost:8080')).split(',').map((origin) => origin.trim()).filter(Boolean),

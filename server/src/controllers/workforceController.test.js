@@ -1,17 +1,17 @@
 import { beforeEach, describe, expect, jest, test } from '@jest/globals';
 
 const mocks = {
-  LeavePolicy: { findOne: jest.fn() },
-  LeaveRequest: {},
+  LeavePolicy: { findOne: jest.fn(), findOneAndUpdate: jest.fn() },
+  LeaveRequest: { findById: jest.fn() },
   LeaveBalance: { updateOne: jest.fn(), findOne: jest.fn(), findOneAndUpdate: jest.fn() },
   LeaveLedger: { exists: jest.fn(), aggregate: jest.fn(), create: jest.fn(), findOne: jest.fn(), updateOne: jest.fn() },
   LeaveAttachment: {},
   HolidayCalendar: {},
   Holiday: {},
-  User: { find: jest.fn() },
+  User: { find: jest.fn(), findById: jest.fn() },
   WorkLocation: {},
-  OvertimeRequest: {},
-  PayrollSettings: {},
+  OvertimeRequest: { findOne: jest.fn(), findOneAndUpdate: jest.fn() },
+  PayrollSettings: { findOne: jest.fn() },
   AttendancePolicy: {},
   audit: { recordAudit: jest.fn() },
 };
@@ -22,7 +22,7 @@ for (const model of ['LeavePolicy', 'LeaveRequest', 'LeaveBalance', 'LeaveLedger
 jest.unstable_mockModule('../services/leaveCalendar.js', () => ({ buildLeaveDateBreakdown: jest.fn() }));
 jest.unstable_mockModule('../services/auditService.js', () => mocks.audit);
 
-const { runLeaveAccrual } = await import('./workforceController.js');
+const { runLeaveAccrual, updateLeavePolicy, decideLeave, decideOvertime } = await import('./workforceController.js');
 
 function response() {
   return { statusCode: 200, body: null, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; } };
@@ -65,5 +65,44 @@ describe('leave accrual controller', () => {
     expect(res.body).toMatchObject({ created: 0, skipped: 1 });
     expect(mocks.LeaveBalance.findOne).not.toHaveBeenCalled();
     expect(mocks.LeaveLedger.updateOne).not.toHaveBeenCalled();
+  });
+});
+
+describe('Admin leave policy saving', () => {
+  beforeEach(() => jest.clearAllMocks());
+  test('automatically records company approval, approver and timestamp', async () => {
+    const leaveType = { code: 'cl', name: 'Casual Leave', isPaid: true, annualEntitlementDays: 12, monthlyAccrualDays: 1, carryForwardAllowed: false, carryForwardLimitDays: 0, encashmentAllowed: false, encashmentLimitDays: 0, maxBalanceDays: 12, minNoticeDays: 0, attachmentRequired: false, requiresApproval: true, balanceTracked: true, isStatutory: false, isConfigurable: true, isActive: true };
+    const saved = { approvalStatus: 'company_approved', approvedBy: 'admin-1', approvedAt: new Date(), leaveTypes: [leaveType] };
+    mocks.LeavePolicy.findOneAndUpdate.mockResolvedValue(saved);
+    mocks.audit.recordAudit.mockResolvedValue({});
+    const res = response();
+    await updateLeavePolicy({ user: { id: 'admin-1', role: 'admin' }, body: { leaveTypes: [leaveType] } }, res);
+    expect(res.statusCode).toBe(200);
+    expect(mocks.LeavePolicy.findOneAndUpdate).toHaveBeenCalledWith({ key: 'company' }, expect.objectContaining({ $set: expect.objectContaining({ approvalStatus: 'company_approved', approvedBy: 'admin-1', approvedAt: expect.any(Date) }) }), expect.any(Object));
+    expect(res.body.policy).toMatchObject({ approvalStatus: 'company_approved', approvedBy: 'admin-1' });
+  });
+});
+
+describe('HR request decisions', () => {
+  beforeEach(() => jest.clearAllMocks());
+  test('HR cannot decide an HR leave request', async () => {
+    mocks.LeaveRequest.findById.mockResolvedValue({ id: 'leave-1', employee: 'hr-requester', status: 'pending' });
+    mocks.User.findById.mockReturnValue({ select: jest.fn().mockResolvedValue({ role: 'hr' }) });
+    const res = response();
+    await decideLeave({ params: { requestId: 'leave-1' }, body: { decision: 'approve' }, user: { id: 'hr-reviewer', role: 'hr' } }, res);
+    expect(res.statusCode).toBe(403);
+  });
+  test('HR cannot decide an HR overtime request or approve their own overtime', async () => {
+    mocks.PayrollSettings.findOne.mockResolvedValue({ overtimeEnabled: true });
+    mocks.OvertimeRequest.findOne.mockResolvedValue({ id: 'ot-1', employee: 'hr-requester', status: 'pending' });
+    mocks.User.findById.mockReturnValue({ select: jest.fn().mockResolvedValue({ role: 'hr' }) });
+    const hrRequest = response();
+    await decideOvertime({ params: { requestId: 'ot-1' }, body: { decision: 'approve' }, user: { id: 'hr-reviewer', role: 'hr' } }, hrRequest);
+    expect(hrRequest.statusCode).toBe(403);
+    mocks.OvertimeRequest.findOne.mockResolvedValue({ id: 'ot-1', employee: 'hr-reviewer', status: 'pending' });
+    const selfRequest = response();
+    await decideOvertime({ params: { requestId: 'ot-1' }, body: { decision: 'approve' }, user: { id: 'hr-reviewer', role: 'hr' } }, selfRequest);
+    expect(selfRequest.statusCode).toBe(403);
+    expect(mocks.OvertimeRequest.findOneAndUpdate).not.toHaveBeenCalled();
   });
 });

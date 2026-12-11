@@ -120,6 +120,7 @@ export async function removeMe(req, res) {
 }
 
 export async function removeEmployee(req, res) {
+  if (req.user?.role !== 'admin') return res.status(403).json({ message: 'Only an Admin can delete another person\'s face profile.' });
   const employee = await User.findOne({ employeeId: req.params.employeeId, role: { $in: ['employee', 'hr'] } });
   if (!employee) return res.status(404).json({ message: 'Employee not found' });
   const profile = await Profile.findOne({ employee: employee.id }).select('consentVersion modelVersion');
@@ -163,6 +164,71 @@ export async function statusList(_req, res) {
     };
   });
   return res.json({ available: isFaceMatchingOperational(), items });
+}
+
+const validReportDate = (value) => {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+};
+const isObjectId = (value) => /^[\da-f]{24}$/i.test(value);
+
+/** Role-scoped face status and face-only attendance; response fields are allowlisted. */
+export async function summary(req, res) {
+  const role = req.user?.role;
+  if (!['admin', 'hr'].includes(role)) return res.status(403).json({ message: 'Only Admin and HR accounts can view face attendance summaries.' });
+
+  const { from, to } = req.query;
+  const employee = typeof req.query.employee === 'string' ? req.query.employee.trim() : '';
+  const page = Number(req.query.page ?? 1);
+  const limit = Number(req.query.limit ?? 20);
+  if ((from !== undefined && !validReportDate(from)) || (to !== undefined && !validReportDate(to)) || (from && to && from > to) || employee.length > 100) {
+    return res.status(400).json({ message: 'Provide a valid date range using YYYY-MM-DD.' });
+  }
+  if (!Number.isInteger(page) || page < 1 || !Number.isInteger(limit) || limit < 1 || limit > 100) {
+    return res.status(400).json({ message: 'Page must be positive and page size must be between 1 and 100.' });
+  }
+
+  const userFilter = { role: role === 'admin' ? { $in: ['employee', 'hr'] } : 'employee' };
+  if (employee) userFilter[isObjectId(employee) ? '_id' : 'employeeId'] = employee;
+  const [users, total] = await Promise.all([
+    User.find(userFilter).select('_id name employeeId department').sort({ name: 1, _id: 1 }).skip((page - 1) * limit).limit(limit).lean(),
+    User.countDocuments(userFilter),
+  ]);
+  const userIds = users.map((user) => user._id);
+  const [profiles, punches] = userIds.length ? await Promise.all([
+    Profile.find({ employee: { $in: userIds } }).select('employee enrolledAt consentVersion modelVersion isActive').lean(),
+    Attendance.find({
+      employee: { $in: userIds },
+      $or: [{ method: 'face' }, { checkInMethod: 'face' }, { checkOutMethod: 'face' }],
+      ...(from || to ? { date: { ...(from ? { $gte: from } : {}), ...(to ? { $lte: to } : {}) } } : {}),
+    }).select('employee date checkIn checkOut method checkInMethod checkOutMethod').sort({ date: -1, checkIn: -1, _id: -1 }).lean(),
+  ]) : [[], []];
+
+  const profilesByUser = new Map(profiles.map((profile) => [String(profile.employee), profile]));
+  const punchesByUser = new Map();
+  for (const punch of punches) {
+    const key = String(punch.employee);
+    if (!punchesByUser.has(key)) punchesByUser.set(key, []);
+    punchesByUser.get(key).push({
+      date: punch.date,
+      checkIn: punch.checkIn || null,
+      checkOut: punch.checkOut || null,
+      method: punch.method,
+      checkInMethod: punch.checkInMethod || null,
+      checkOutMethod: punch.checkOutMethod || null,
+    });
+  }
+  const items = users.map((user) => {
+    const profile = profilesByUser.get(String(user._id));
+    return {
+      user: { id: String(user._id), name: user.name, employeeId: user.employeeId || null, department: user.department || null },
+      enrolled: Boolean(isFaceMatchingOperational() && isFaceProfileUsable(profile, config.faceConsentVersion)),
+      enrolledAt: profile?.enrolledAt || null,
+      attendance: punchesByUser.get(String(user._id)) || [],
+    };
+  });
+  return res.json({ available: isFaceMatchingOperational(), items, total, page, limit, pages: Math.ceil(total / limit) });
 }
 
 export async function challenge(req, res) {

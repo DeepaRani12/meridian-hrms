@@ -4,6 +4,7 @@ import Payroll from '../models/Payroll.js';
 import PayrollRun from '../models/PayrollRun.js';
 import PayrollRevision from '../models/PayrollRevision.js';
 import PayrollReversal from '../models/PayrollReversal.js';
+import { config } from '../config.js';
 import PayrollSettings from '../models/PayrollSettings.js';
 import SalaryStructure from '../models/SalaryStructure.js';
 import Attendance from '../models/Attendance.js';
@@ -16,6 +17,7 @@ import { buildPayslipPdf } from '../services/payslipPdf.js';
 import { recordAudit } from '../services/auditService.js';
 import { buildLeaveDateBreakdown } from '../services/leaveCalendar.js';
 import { beginPayrollReversal } from '../services/payrollReversal.js';
+import { resolveCompanyTimeZone } from '../services/companyTimeZone.js';
 
 const component = z.object({ name: z.string().trim().min(1).max(100), amount: z.number().finite().min(0).max(1_000_000_000) });
 const settingsSchema = z.object({
@@ -29,6 +31,7 @@ const structureSchema = z.object({ employeeId: z.string().trim().min(1), basic: 
 const monthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
 const reasonSchema = z.string().trim().min(5).max(1000);
 const safeSnapshot = (payroll) => ({ salarySnapshot: payroll.salarySnapshot, attendanceSummary: payroll.attendanceSummary, earnings: payroll.earnings, deductions: payroll.deductions, overtimeHours: payroll.overtimeHours, overtimePay: payroll.overtimePay, gross: payroll.gross, totalDeductions: payroll.totalDeductions, net: payroll.net, adjustments: payroll.adjustments, status: payroll.status });
+export const payrollRolesForGenerator = (role) => role === 'admin' ? ['employee', 'hr'] : ['employee'];
 
 export async function getSettings(_req, res) { const item = await PayrollSettings.findOne({ key: 'default' }).lean(); res.json({ settings: item || { isConfigured: false } }); }
 export async function updateSettings(req, res) {
@@ -41,25 +44,28 @@ export async function updateSettings(req, res) {
 }
 export async function listStructures(req, res) {
   const filter = { isActive: true };
-  if (req.query.employeeId) { const user = await User.findOne({ employeeId: String(req.query.employeeId), role: 'employee' }).select('_id'); if (!user) return res.status(404).json({ message: 'Employee not found' }); filter.employee = user.id; }
+  const allowedRoles = req.user.role === 'admin' ? ['employee', 'hr'] : ['employee'];
+  if (req.query.employeeId) { const user = await User.findOne({ employeeId: String(req.query.employeeId), role: { $in: allowedRoles } }).select('_id'); if (!user) return res.status(404).json({ message: 'Employee not found' }); filter.employee = user.id; }
+  else { const users = await User.find({ role: { $in: allowedRoles } }).distinct('_id'); filter.employee = { $in: users }; }
   const items = await SalaryStructure.find(filter).populate('employee', 'name employeeId department').sort({ effectiveFrom: -1 }).limit(1000).lean(); res.json({ items });
 }
 export async function myStructures(req, res) { const items = await SalaryStructure.find({ employee: req.user.id, isActive: true }).sort({ effectiveFrom: -1 }).limit(100).lean(); res.json({ items }); }
 export async function createStructure(req, res) {
   const parsed = structureSchema.safeParse(req.body); if (!parsed.success) return res.status(400).json({ message: 'Provide a valid salary structure, including explicit professional tax and overtime rate values' });
-  const user = await User.findOne({ employeeId: parsed.data.employeeId, role: 'employee', isActive: true }).select('_id'); if (!user) return res.status(404).json({ message: 'Active employee not found' });
+  const user = await User.findOne({ employeeId: parsed.data.employeeId, role: { $in: ['employee', 'hr'] }, isActive: true }).select('_id role'); if (!user) return res.status(404).json({ message: 'Active employee or HR account not found' });
   const item = await SalaryStructure.create({ employee: user.id, ...parsed.data, effectiveFrom: new Date(`${parsed.data.effectiveFrom}T00:00:00.000Z`), createdBy: req.user.id });
   await recordAudit({ actor: req.user.id, subject: user.id, action: 'salary-structure.created', entityType: 'salary-structure', entityId: String(item.id), metadata: { effectiveFrom: parsed.data.effectiveFrom } }); res.status(201).json({ item });
 }
 
 async function loadPolicies() {
   const [settings, attendancePolicy, leavePolicy] = await Promise.all([PayrollSettings.findOne({ key: 'default', isConfigured: true }).lean(), AttendancePolicy.findOne({ key: 'company', isConfigured: true }).select('timeZone').lean(), LeavePolicy.findOne({ key: 'company', isConfigured: true }).lean()]);
-  const issues = []; if (!settings) issues.push('Payroll policy is not explicitly configured'); if (!attendancePolicy?.timeZone) issues.push('Company attendance timezone is not configured'); if (!leavePolicy) issues.push('Leave policy is not configured');
+  const effectiveTimeZone = resolveCompanyTimeZone(attendancePolicy?.timeZone, config.attendanceTimezone);
+  const issues = []; if (!settings) issues.push('Payroll settings are missing. Ask Admin to configure payroll settings before generation.'); if (!leavePolicy) issues.push('Leave policy is missing. Ask Admin to configure the company leave policy before generation.');
   if (leavePolicy && leavePolicy.approvalStatus !== 'company_approved') issues.push('Leave policy is still proposed; Admin must record company approval before payroll calculation');
   if (settings && !['block', 'unpaid'].includes(settings.missingAttendanceTreatment)) issues.push('Missing-attendance treatment has not been explicitly configured');
   if (settings && !['full_month', 'pro_rata'].includes(settings.deductionsProration)) issues.push('Fixed-deduction proration has not been explicitly configured');
-  if (attendancePolicy?.timeZone) { try { new Intl.DateTimeFormat('en', { timeZone: attendancePolicy.timeZone }); } catch { issues.push('Configured attendance timezone is invalid'); } }
-  return { settings, attendancePolicy, leavePolicy, issues };
+  try { new Intl.DateTimeFormat('en', { timeZone: effectiveTimeZone }); } catch { issues.push('The configured company attendance timezone and ATTENDANCE_TIMEZONE fallback are invalid.'); }
+  return { settings, attendancePolicy: { ...attendancePolicy, timeZone: effectiveTimeZone }, leavePolicy, issues };
 }
 async function calculateEmployee(employee, month, policies) {
   const { settings, attendancePolicy, leavePolicy } = policies;
@@ -101,8 +107,11 @@ function payrollValues(employee, month, calculated, actor) {
 }
 export async function preview(req, res) {
   const parsed = z.object({ month: monthSchema, employeeId: z.string().trim().min(1), reason: reasonSchema.optional() }).safeParse(req.body); if (!parsed.success) return res.status(400).json({ message: 'Provide a payroll month, employee ID and valid correction reason when recalculating' });
+  const employee = await User.findOne({ employeeId: parsed.data.employeeId, isActive: true }); if (!employee) return res.status(404).json({ message: 'Active employee not found' });
+  if (employee.role === 'admin') return res.status(403).json({ message: 'Payroll is not available for Admin accounts' });
+  if (req.user.role === 'hr' && employee.role !== 'employee') return res.status(403).json({ message: 'HR may create payroll for employee-role users only' });
+  if (!['employee', 'hr'].includes(employee.role)) return res.status(404).json({ message: 'Active employee not found' });
   const policies = await loadPolicies(); if (policies.issues.length) return res.status(503).json({ message: policies.issues.join('; ') });
-  const employee = await User.findOne({ employeeId: parsed.data.employeeId, role: 'employee', isActive: true }); if (!employee) return res.status(404).json({ message: 'Active employee not found' });
   const prepared = await calculateEmployee(employee, parsed.data.month, policies); if (prepared.problems.length) return res.status(409).json({ message: 'Payroll inputs are incomplete', issues: prepared.problems });
   const existing = await Payroll.findOne({ employee: employee.id, month: parsed.data.month }); if (existing && ['reviewed', 'finalized', 'reversing', 'paid'].includes(existing.status)) return res.status(409).json({ message: 'Reviewed, finalizing or finalized payroll cannot be recalculated through preview' });
   if (existing && !parsed.data.reason) return res.status(409).json({ message: 'A correction reason is required to recalculate an existing payroll record' });
@@ -114,7 +123,7 @@ export async function preview(req, res) {
 }
 export async function generateRun(req, res) {
   const parsed = z.object({ month: monthSchema }).safeParse(req.body); if (!parsed.success) return res.status(400).json({ message: 'Provide a payroll month as YYYY-MM' });
-  const month = parsed.data.month; const policies = await loadPolicies(); const employees = await User.find({ role: 'employee', isActive: true }).sort({ employeeId: 1 });
+  const month = parsed.data.month; const policies = await loadPolicies(); const employees = await User.find({ role: { $in: payrollRolesForGenerator(req.user.role) }, isActive: true }).sort({ employeeId: 1 });
   if (employees.length === 0) return res.status(409).json({ message: 'No active employees are eligible for payroll in this period' });
   if (await PayrollReversal.exists({ month, status: 'pending' })) return res.status(409).json({ message: 'A payroll reversal is being recovered for this period; refresh and retry' });
   let run;
@@ -147,10 +156,13 @@ export async function generateRun(req, res) {
 }
 export async function listPayroll(req, res) {
   const parsed = monthSchema.safeParse(req.query.month); if (!parsed.success) return res.status(400).json({ message: 'Provide a payroll month as YYYY-MM' });
-  const [items, run] = await Promise.all([Payroll.find({ month: parsed.data }).populate('employee', 'name employeeId department').sort({ createdAt: -1 }).limit(1000).lean(), PayrollRun.findOne({ month: parsed.data }).lean()]); res.json({ items, run });
+  const filter = { month: parsed.data };
+  if (req.user.role === 'hr') filter.employee = { $in: await User.find({ role: 'employee' }).distinct('_id') };
+  const [items, run] = await Promise.all([Payroll.find(filter).populate('employee', 'name employeeId department role').sort({ createdAt: -1 }).limit(1000).lean(), PayrollRun.findOne({ month: parsed.data }).lean()]); res.json({ items, run });
 }
 export async function reviewPayroll(req, res) {
   const item = await Payroll.findById(req.params.payrollId); if (!item) return res.status(404).json({ message: 'Payroll record not found' });
+  if (req.user.role === 'hr' && await User.exists({ _id: item.employee, role: { $ne: 'employee' } })) return res.status(403).json({ message: 'HR may review payroll for employee-role users only' });
   if (item.status !== 'calculated') return res.status(409).json({ message: 'Only calculated payroll can be reviewed' });
   const reviewedAt = new Date();
   const reviewedItem = await Payroll.findOneAndUpdate({ _id: item.id, status: 'calculated' }, { $set: { status: 'reviewed', reviewedBy: req.user.id, reviewedAt } }, { new: true });
@@ -162,7 +174,9 @@ export async function reviewPayroll(req, res) {
 export async function adjustPayroll(req, res) {
   const parsed = z.object({ reason: reasonSchema, adjustments: z.array(z.object({ type: z.enum(['earning', 'deduction']), name: z.string().trim().min(1).max(100), amount: z.number().finite().min(0).max(1_000_000_000) })).min(1).max(50) }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'Provide at least one valid adjustment and a reason of at least five characters' });
-  const item = await Payroll.findById(req.params.payrollId); if (!item) return res.status(404).json({ message: 'Payroll record not found' }); if (!['calculated', 'reviewed'].includes(item.status)) return res.status(409).json({ message: 'Only unfinalized payroll can be adjusted; finalized payroll requires Admin reversal' });
+  const item = await Payroll.findById(req.params.payrollId); if (!item) return res.status(404).json({ message: 'Payroll record not found' });
+  if (req.user.role === 'hr' && await User.exists({ _id: item.employee, role: { $ne: 'employee' } })) return res.status(403).json({ message: 'HR may adjust payroll for employee-role users only' });
+  if (!['calculated', 'reviewed'].includes(item.status)) return res.status(409).json({ message: 'Only unfinalized payroll can be adjusted; finalized payroll requires Admin reversal' });
   const run = await PayrollRun.findOne({ month: item.month });
   if (run) {
     const locked = await PayrollRun.findOneAndUpdate({ _id: run.id, status: { $in: ['calculated', 'reviewed'] } }, { $set: { status: 'adjusting' } }, { new: true });
@@ -213,7 +227,7 @@ export async function downloadPayslip(req, res) {
   const item = await Payroll.findById(req.params.payrollId).populate('employee', 'name employeeId department role'); if (!item) return res.status(404).json({ message: 'Payslip not found' });
   if (await PayrollReversal.exists({ payroll: item.id, status: 'pending' })) return res.status(404).json({ message: 'Payslip is unavailable while its payroll reversal is being completed' });
   if (!['finalized', 'paid'].includes(item.status)) return res.status(404).json({ message: 'Payslip is not available' });
-  const ownerId = String(item.employee?._id || item.employee); if (req.user.role === 'employee' && ownerId !== String(req.user.id)) return res.status(404).json({ message: 'Payslip not found' });
+  const ownerId = String(item.employee?._id || item.employee); if (['employee', 'hr'].includes(req.user.role) && ownerId !== String(req.user.id)) return res.status(404).json({ message: 'Payslip not found' });
   if (!['employee', 'hr', 'admin'].includes(req.user.role)) return res.status(403).json({ message: 'Access denied' });
   const pdf = buildPayslipPdf(item); res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="payslip-${item.month}.pdf"`, 'Cache-Control': 'no-store' }); res.send(pdf);
 }

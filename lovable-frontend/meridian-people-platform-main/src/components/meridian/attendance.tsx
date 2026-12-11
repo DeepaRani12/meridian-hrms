@@ -47,7 +47,7 @@ export function AttendanceManagement({ role, query = "" }: { role: Role; query?:
   const [success, setSuccess] = useState("");
   const [refresh, setRefresh] = useState(0);
   const [timeZone, setTimeZone] = useState<string | null>(null);
-  useEffect(() => { if (MANAGE_ROLES.includes(role)) locationApi.policy().then(({ policy }) => setTimeZone(policy.isConfigured ? policy.timeZone : null)).catch(() => setTimeZone(null)); }, [role]);
+  useEffect(() => { if (MANAGE_ROLES.includes(role)) locationApi.policy().then(({ policy }) => setTimeZone(policy.timeZone || 'Asia/Kolkata')).catch(() => setTimeZone('Asia/Kolkata')); }, [role]);
 
   const load = useCallback(async () => {
     setLoading(true);

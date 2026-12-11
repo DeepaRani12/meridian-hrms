@@ -5,6 +5,7 @@ import WorkAssignment from '../models/WorkAssignment.js';
 import User from '../models/User.js';
 import { recordAudit } from '../services/auditService.js';
 import { getAttendancePolicyStatus } from '../services/attendancePolicy.js';
+import { config } from '../config.js';
 
 const locationInput = z.object({
   name: z.string().trim().min(2).max(120),
@@ -27,6 +28,7 @@ export async function getPolicy(_req, res) {
   res.json({
     policy: {
       ...(policy || { key: 'company', timeZone: null, attendanceMode: null, maxLocationAccuracyMeters: null, gracePeriodMinutes: null, standardDailyHours: null }),
+      timeZone: policy?.timeZone || config.attendanceTimezone,
       isConfigured,
       configurationIssues: issues,
     },

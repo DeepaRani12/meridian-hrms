@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, Camera, Check, LoaderCircle, RefreshCw, ScanFace, ShieldAlert, Trash2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { faceApi, type ApiUser, type FaceAction, type FaceAttempt, type FaceChallenge, type FaceStatus, type FaceStatusEmployee } from '@/lib/api';
+import { faceApi, type ApiUser, type FaceAction, type FaceAttempt, type FaceChallenge, type FaceStatus, type FaceSummaryResponse } from '@/lib/api';
 import { captureFaceDescriptor, detectFace, eyeAspectRatio, loadFaceModels, sampleQuality } from '@/lib/face-recognition';
 import type { WithFaceDetection, WithFaceLandmarks } from '@vladmandic/face-api';
 
@@ -14,8 +14,11 @@ const CHALLENGE_LABEL: Record<FaceChallenge['type'], string> = {
   turn_left: 'Turn your head slightly left',
   turn_right: 'Turn your head slightly right',
 };
-const explain = (error: unknown) => error instanceof Error ? error.message : 'The face request failed. Try again.';
-const isManager = (role: ApiUser['role']) => role === 'admin' || role === 'hr';
+const explain = (error: unknown) => {
+  const message = error instanceof Error ? error.message : 'The face request failed. Try again.';
+  if (/attendance policy|timezone|time zone|office location|geofence|location policy|policy is not configured/i.test(message)) return 'Attendance is not ready. Ask an Admin to save the company attendance policy and confirm an active office location with valid coordinates.';
+  return message;
+};
 
 function CameraPanel({ active, videoRef, onFrame, onError, onReady, onClose }: {
   active: boolean;
@@ -111,13 +114,44 @@ export function FaceAttendanceSummary() {
   </section>;
 }
 
+function FaceSummaryPanel({ summary, filters, setFilters, appliedFilters, applyFilters, setPage, loading, onRefresh, canDelete, onDelete }: {
+  summary: FaceSummaryResponse | null;
+  filters: { from: string; to: string; employee: string };
+  setFilters: (filters: { from: string; to: string; employee: string }) => void;
+  appliedFilters: { page: number };
+  applyFilters: () => void;
+  setPage: (page: number) => void;
+  loading: boolean;
+  onRefresh: () => void;
+  canDelete?: boolean;
+  onDelete?: (employeeId: string, name: string) => void;
+}) {
+  return <section className="rounded-md border border-border bg-card p-5">
+    <div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="font-bold">Employee face enrollment and attendance</h2><p className="mt-1 text-sm text-muted-foreground">Enrollment status and face punch times only. Face representations are never returned.</p></div><Button size="sm" variant="outline" disabled={loading} onClick={onRefresh}><RefreshCw className="size-4" />Refresh</Button></div>
+    <form className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4" onSubmit={(event) => { event.preventDefault(); applyFilters(); }}>
+      <label className="grid gap-1 text-xs font-bold">From<input type="date" className="meridian-input" value={filters.from} onChange={(event) => setFilters({ ...filters, from: event.target.value })} /></label>
+      <label className="grid gap-1 text-xs font-bold">To<input type="date" className="meridian-input" value={filters.to} onChange={(event) => setFilters({ ...filters, to: event.target.value })} /></label>
+      <label className="grid gap-1 text-xs font-bold">Employee ID or account ID<input className="meridian-input" value={filters.employee} onChange={(event) => setFilters({ ...filters, employee: event.target.value })} /></label>
+      <div className="flex items-end"><Button type="submit" disabled={loading}>Apply filters</Button></div>
+    </form>
+    {loading ? <p role="status" className="mt-5 text-sm text-muted-foreground">Loading face summary…</p> : !summary?.items.length ? <p className="mt-5 text-sm text-muted-foreground">No employee accounts match these filters.</p> : <ul className="mt-4 divide-y divide-border">{summary.items.map((item) => <li key={item.user.id} className="py-4">
+      <div className="flex flex-wrap items-center justify-between gap-2"><div><p className="font-semibold">{item.user.name} · {item.user.employeeId || 'Employee ID unavailable'}{item.user.department ? ` · ${item.user.department}` : ''}</p><p className="text-xs text-muted-foreground">Face enrollment: {item.enrolled ? 'Yes' : 'No'}{item.enrolledAt ? ` · Enrolled ${new Date(item.enrolledAt).toLocaleString()}` : ''}</p></div><div className="flex items-center gap-3"><span className="text-xs text-muted-foreground">{item.attendance.length} face attendance record(s)</span>{canDelete && item.enrolled && item.user.employeeId && <Button size="sm" variant="outline" onClick={() => onDelete?.(item.user.employeeId!, item.user.name)}><Trash2 className="size-4" />Delete profile</Button>}</div></div>
+      {item.attendance.length > 0 && <div className="mt-3 overflow-x-auto"><table className="meridian-table min-w-[560px]"><thead><tr><th>DATE</th><th>IN TIME</th><th>IN METHOD</th><th>OUT TIME</th><th>OUT METHOD</th></tr></thead><tbody>{item.attendance.map((record, index) => <tr key={`${record.date}-${index}`}><td>{record.date}</td><td>{record.checkIn ? new Date(record.checkIn).toLocaleTimeString() : '—'}</td><td>{record.checkInMethod || (record.method === 'face' ? 'face' : '—')}</td><td>{record.checkOut ? new Date(record.checkOut).toLocaleTimeString() : '—'}</td><td>{record.checkOutMethod || (record.method === 'face' ? 'face' : '—')}</td></tr>)}</tbody></table></div>}
+    </li>)}</ul>}
+    <div className="mt-4 flex items-center justify-between border-t border-border pt-3 text-sm"><span className="text-muted-foreground">{summary ? `${summary.total} account(s) · Page ${summary.page} of ${Math.max(1, summary.pages)}` : 'No results loaded'}</span><div className="flex gap-2"><Button size="sm" variant="outline" disabled={loading || !summary || appliedFilters.page <= 1} onClick={() => setPage(appliedFilters.page - 1)}>Previous</Button><Button size="sm" variant="outline" disabled={loading || !summary || appliedFilters.page >= summary.pages} onClick={() => setPage(appliedFilters.page + 1)}>Next</Button></div></div>
+  </section>;
+}
+
 export function FaceRecognition({ user }: { user: ApiUser }) {
-  const manager = isManager(user.role);
-  const [tab, setTab] = useState<FaceTab>(manager ? 'directory' : 'attendance');
+  const admin = user.role === 'admin';
+  const hr = user.role === 'hr';
+  const [tab, setTab] = useState<FaceTab>(admin ? 'directory' : 'attendance');
   const [status, setStatus] = useState<FaceStatus | null>(null);
-  const [directory, setDirectory] = useState<FaceStatusEmployee[]>([]);
+  const [summary, setSummary] = useState<FaceSummaryResponse | null>(null);
   const [managerAvailable, setManagerAvailable] = useState<boolean | null>(null);
   const [attempts, setAttempts] = useState<FaceAttempt[]>([]);
+  const [summaryFilters, setSummaryFilters] = useState({ from: '', to: '', employee: '' });
+  const [appliedSummaryFilters, setAppliedSummaryFilters] = useState<{ from?: string; to?: string; employee?: string; page: number }>({ page: 1 });
   const [loading, setLoading] = useState(true);
   const [retry, setRetry] = useState(0);
   const [error, setError] = useState('');
@@ -140,15 +174,19 @@ export function FaceRecognition({ user }: { user: ApiUser }) {
     setLoading(true);
     setError('');
     try {
-      if (manager) {
-        const [profiles, activity] = await Promise.all([faceApi.statusList(), faceApi.attempts(1, 20)]);
-        setDirectory(profiles.items);
+      if (admin) {
+        const [profiles, activity] = await Promise.all([faceApi.summary({ ...appliedSummaryFilters, limit: 20 }), faceApi.attempts(1, 20)]);
+        setSummary(profiles);
         setManagerAvailable(profiles.available);
         setAttempts(activity.items);
+      } else if (hr) {
+        const [ownStatus, profiles] = await Promise.all([faceApi.statusMe(), faceApi.summary({ ...appliedSummaryFilters, limit: 20 })]);
+        setStatus(ownStatus);
+        setSummary(profiles);
       } else setStatus(await faceApi.statusMe());
     } catch (cause) { setError(explain(cause)); }
     finally { setLoading(false); }
-  }, [manager]);
+  }, [admin, appliedSummaryFilters, hr]);
   useEffect(() => { void load(); }, [load, retry]);
 
   const stopCamera = useCallback(() => {
@@ -227,7 +265,7 @@ export function FaceRecognition({ user }: { user: ApiUser }) {
       setNotice(`${ACTION_LABEL[response.action]} was recorded by the attendance service.`);
       setGestureMessage('Attendance was confirmed by the backend.');
       stopCamera(); setChallenge(null); setAction(null); setGestureComplete(false);
-      if (!manager) setStatus(await faceApi.statusMe());
+      if (!admin) setStatus(await faceApi.statusMe());
     } catch (cause) { setError(explain(cause)); stopCamera(); setChallenge(null); setAction(null); setGestureComplete(false); }
     finally { setBusy(false); }
   }
@@ -268,35 +306,35 @@ export function FaceRecognition({ user }: { user: ApiUser }) {
     finally { setBusy(false); }
   }
 
-  const available = manager ? managerAvailable === true : status?.available === true;
-  const featureDisabled = manager ? managerAvailable === false : status?.available === false;
+  const available = admin ? managerAvailable === true : status?.available === true;
+  const featureDisabled = admin ? managerAvailable === false : status?.available === false;
   const enrollmentStatus = status?.status === 'active' ? 'Face enrollment is active.' : status?.status === 're-enrollment-required' ? 'A stored profile needs renewed consent or re-enrollment.' : 'No active face enrollment was found.';
   if (loading) return <div role="status" className="rounded-md border border-border bg-card p-6 text-sm text-muted-foreground"><LoaderCircle className="mr-2 inline size-4 animate-spin" />Loading face attendance status…</div>;
 
   return <div className="space-y-5">
     <section className="rounded-md border border-meridian-amber/40 bg-meridian-amber/10 p-4">
       <div className="flex items-start gap-3"><ShieldAlert className="mt-0.5 size-5 shrink-0 text-meridian-amber" /><div>
-        <p className="font-bold">Basic camera face matching · 1:1 against the signed-in employee</p>
-        <p className="mt-1 text-sm leading-6 text-muted-foreground">The browser’s blink/turn prompt is an interaction check only. The Express server does not receive or independently verify camera frames, so this is not presentation-attack detection and cannot guarantee resistance to replay or direct API calls. Use device authentication or an HR-approved exception when stronger assurance is required.</p>
-        <p className="mt-1 text-xs text-muted-foreground">Camera frames are processed locally and not uploaded. Only descriptors are sent; stored profiles are AES-256-GCM encrypted. Recognition uses the archived @vladmandic/face-api 1.7.15 package. Its code is MIT licensed; pretrained weight provenance/licensing has not been independently cleared for commercial use.</p>
+        <p className="font-bold">Face attendance · 1:1 against the signed-in employee</p>
+        <p className="mt-1 text-sm leading-6 text-muted-foreground">Follow the on-screen prompt, then choose Punch In or Punch Out. Camera checks are a basic match and do not provide strong protection against replay.</p>
+        <p className="mt-1 text-xs text-muted-foreground">Camera frames stay in this browser. Face profile data is encrypted when stored.</p>
       </div></div>
     </section>
     {error && <div role="alert" className="flex items-start gap-2 rounded-md border border-meridian-red/30 bg-meridian-red/5 p-4 text-sm text-meridian-red"><AlertCircle className="mt-0.5 size-4 shrink-0" /><span className="flex-1">{error}</span><Button size="sm" variant="outline" onClick={() => setRetry((value) => value + 1)}>Retry</Button></div>}
     {notice && <p role="status" className="rounded-sm bg-meridian-green/10 p-3 text-sm text-meridian-green">{notice}</p>}
     {featureDisabled && <section role="alert" className="rounded-md border border-border bg-card p-6"><h2 className="font-bold">Basic face matching is disabled</h2><p className="mt-2 text-sm text-muted-foreground">An Admin has set FACE_RECOGNITION_ENABLED=false. Use device attendance or an HR-approved exception.</p></section>}
 
-    {manager ? <>
+    {admin ? <>
       <div role="tablist" aria-label="Face management" className="flex gap-2 rounded-md border border-border bg-card p-2">
         {(['directory', 'attempts'] as const).map((value) => <button key={value} role="tab" aria-selected={tab === value} className={`min-h-10 rounded-sm px-3 text-sm font-bold ${tab === value ? 'bg-meridian-blue text-white' : 'text-muted-foreground hover:bg-muted'}`} onClick={() => changeTab(value)}>{value === 'directory' ? 'Enrollment status' : 'Verification attempts'}</button>)}
       </div>
-      {tab === 'directory' && <section className="rounded-md border border-border bg-card p-5"><div className="flex items-start justify-between gap-3"><div><h2 className="font-bold">Employee face enrollment status</h2><p className="mt-1 text-sm text-muted-foreground">Status only; employees enroll themselves. Representations are never returned.</p></div><Button size="sm" variant="outline" disabled={loading || busy} onClick={() => void load()}><RefreshCw className="size-4" />Refresh</Button></div>{directory.length === 0 ? <p className="mt-4 text-sm text-muted-foreground">No employee accounts are available.</p> : <ul className="mt-4 divide-y divide-border">{directory.map((item) => <li key={item._id} className="flex flex-wrap items-center gap-3 py-3"><div className="min-w-0 flex-1"><p className="font-semibold">{item.name} · {item.employeeId || 'Employee ID unavailable'}</p><p className="text-xs text-muted-foreground">{item.status === 'active' ? `Enrolled ${item.enrolledAt ? new Date(item.enrolledAt).toLocaleString() : ''}` : item.status === 're-enrollment-required' ? 'Stored profile requires re-enrollment' : item.status === 'unavailable' ? 'Face matching disabled' : 'Not enrolled'} · Account {item.isActive ? 'active' : 'inactive'}</p></div>{item.storedEnrollment && item.employeeId && <Button size="sm" variant="outline" disabled={busy} onClick={() => void deleteProfile(item.employeeId, item.name)}><Trash2 className="size-4" />Delete profile</Button>}</li>)}</ul>}</section>}
+      {tab === 'directory' && <FaceSummaryPanel summary={summary} filters={summaryFilters} setFilters={setSummaryFilters} appliedFilters={appliedSummaryFilters} applyFilters={() => setAppliedSummaryFilters({ ...summaryFilters, page: 1 })} setPage={(page) => setAppliedSummaryFilters((current) => ({ ...current, page }))} loading={loading} onRefresh={() => void load()} canDelete onDelete={(employeeId, name) => void deleteProfile(employeeId, name)} />}
       {tab === 'attempts' && <section className="overflow-hidden rounded-md border border-border bg-card"><div className="border-b border-border px-5 py-4"><h2 className="font-bold">Face verification attempts</h2><p className="mt-1 text-sm text-muted-foreground">Operational details only; no descriptor, similarity score, IP address or image is displayed.</p></div>{attempts.length ? <div className="overflow-x-auto"><table className="meridian-table min-w-[620px]"><thead><tr><th>EMPLOYEE</th><th>TIME</th><th>RESULT</th><th>DETAIL</th></tr></thead><tbody>{attempts.map((item) => <tr key={item._id}><td>{item.employee?.name ?? 'Employee'}{item.employee?.employeeId ? ` · ${item.employee.employeeId}` : ''}</td><td>{new Date(item.createdAt).toLocaleString()}</td><td>{item.success ? 'Matched' : 'Rejected'}</td><td>{item.reason || '—'}</td></tr>)}</tbody></table></div> : <p className="p-8 text-center text-sm text-muted-foreground">No face verification attempts are recorded.</p>}</section>}
     </> : <>
       <div role="tablist" aria-label="Face attendance sections" className="flex gap-2 rounded-md border border-border bg-card p-2">
-        {(['attendance', 'enrollment'] as const).map((value) => <button key={value} role="tab" aria-selected={tab === value} className={`min-h-10 rounded-sm px-3 text-sm font-bold ${tab === value ? 'bg-meridian-blue text-white' : 'text-muted-foreground hover:bg-muted'}`} onClick={() => changeTab(value)}>{value === 'attendance' ? 'Punch In / Punch Out' : 'Face enrollment'}</button>)}
+      {(['attendance', 'enrollment', ...(hr ? ['directory' as const] : [])] as const).map((value) => <button key={value} role="tab" aria-selected={tab === value} className={`min-h-10 rounded-sm px-3 text-sm font-bold ${tab === value ? 'bg-meridian-blue text-white' : 'text-muted-foreground hover:bg-muted'}`} onClick={() => changeTab(value)}>{value === 'attendance' ? 'Punch In / Punch Out' : value === 'enrollment' ? 'Face enrollment' : 'Employee face status'}</button>)}
       </div>
       {tab === 'attendance' && <div className="grid gap-5 xl:grid-cols-[minmax(0,1.15fr)_minmax(300px,0.85fr)]">
-        <section className="rounded-md border border-border bg-card p-5"><div className="mb-4 flex items-center gap-3"><ScanFace className="size-5 text-meridian-blue" /><div><h2 className="font-bold">Face attendance</h2><p className="text-sm text-muted-foreground">Identity is bound to your authenticated account; the backend checks the one-time challenge, match, attendance state and location policy.</p></div></div>
+        <section className="rounded-md border border-border bg-card p-5"><div className="mb-4 flex items-center gap-3"><ScanFace className="size-5 text-meridian-blue" /><div><h2 className="font-bold">Face attendance</h2><p className="text-sm text-muted-foreground">Record check-in and check-out with your face.</p></div></div>
           <CameraPanel active={cameraActive} videoRef={videoRef} onFrame={onFrame} onError={onCameraError} onReady={onCameraReady} onClose={cancelAttendance} />
           <p role="status" className="mt-3 text-sm text-muted-foreground">{gestureMessage}</p>
           {cameraActive ? <div className="mt-4 flex flex-wrap gap-2"><Button disabled={!cameraReady || !gestureComplete || busy} onClick={() => void verifyAttendance()}>{busy ? <LoaderCircle className="size-4 animate-spin" /> : <Camera className="size-4" />}Capture face and verify {action ? ACTION_LABEL[action] : ''}</Button><Button variant="outline" disabled={busy} onClick={cancelAttendance}>Cancel</Button></div>
@@ -315,6 +353,7 @@ export function FaceRecognition({ user }: { user: ApiUser }) {
           {samples.length === 5 && <Button disabled={busy || !consent} onClick={() => void saveEnrollment()}>{busy ? <LoaderCircle className="size-4 animate-spin" /> : <Check className="size-4" />}Save encrypted enrollment</Button>}
         </div></div>
       </section>}
+      {tab === 'directory' && hr && <FaceSummaryPanel summary={summary} filters={summaryFilters} setFilters={setSummaryFilters} appliedFilters={appliedSummaryFilters} applyFilters={() => setAppliedSummaryFilters({ ...summaryFilters, page: 1 })} setPage={(page) => setAppliedSummaryFilters((current) => ({ ...current, page }))} loading={loading} onRefresh={() => void load()} />}
       <p className="text-center text-xs text-muted-foreground">Camera tracks stop when you close the camera or leave this page. Attendance identity comes from your authenticated session; descriptors and face samples are never written to browser storage.</p>
     </>}
     {error && <div role="alert" className="flex items-start gap-2 rounded-md border border-meridian-red/30 bg-meridian-red/5 p-4 text-sm text-meridian-red"><AlertCircle className="mt-0.5 size-4 shrink-0" /><span className="flex-1">{error}</span><Button size="sm" variant="outline" onClick={() => setRetry((value) => value + 1)}>Retry</Button></div>}

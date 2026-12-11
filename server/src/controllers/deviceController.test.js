@@ -95,4 +95,30 @@ describe('device attendance action binding', () => {
     expect(res.status).toHaveBeenCalledWith(403);
     expect(modelMocks.challengeCreate).not.toHaveBeenCalled();
   });
+
+  it.each(['employee', 'hr'])('%s receives a clear 403 when no employee profile is linked', async (role) => {
+    const res = response();
+    await attendanceOptions({ user: { role, id: `${role}-account` }, body: { action: 'check-in' } }, res);
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.json).toHaveBeenCalledWith({ message: 'Only an active account with a linked employee ID can punch its own attendance' });
+    expect(modelMocks.getPolicyStatus).not.toHaveBeenCalled();
+  });
+
+  it.each(['employee', 'hr'])('%s is blocked with a configuration response when the company policy is missing', async (role) => {
+    modelMocks.getPolicyStatus.mockResolvedValue({ policy: null, issues: ['Save the company attendance policy.'], isConfigured: false });
+    const res = response();
+    await attendanceOptions({ user: { role, employeeId: `${role}-001`, id: `${role}-account` }, body: { action: 'check-in' } }, res);
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(res.json).toHaveBeenCalledWith({ message: 'Save the company attendance policy.' });
+    expect(modelMocks.credentialFind).not.toHaveBeenCalled();
+  });
+
+  it.each(['employee', 'hr'])('%s must register a device before device attendance', async (role) => {
+    modelMocks.credentialFind.mockReturnValue({ select: jest.fn().mockResolvedValue([]) });
+    const res = response();
+    await attendanceOptions({ user: { role, employeeId: `${role}-001`, id: `${role}-account` }, body: { action: 'check-in' } }, res);
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.json).toHaveBeenCalledWith({ message: 'Register a device authenticator before attendance' });
+    expect(modelMocks.challengeCreate).not.toHaveBeenCalled();
+  });
 });

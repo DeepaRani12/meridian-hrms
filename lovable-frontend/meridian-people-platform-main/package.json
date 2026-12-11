@@ -11,6 +11,7 @@
       "build:static": "vite build --config vite.render.config.ts",
     "preview": "vite preview",
     "lint": "eslint .",
+    "lint:mojibake": "node scripts/check-mojibake.mjs",
     "format": "prettier --write .",
     "test": "vitest run",
     "test:watch": "vitest",

@@ -37,8 +37,21 @@ describe('authenticated face employee eligibility', () => {
     await expect(resolveFaceEmployee({ id: active.id })).resolves.toMatchObject({ ok: false, code: 'employee-id-missing', status: 403 });
   });
 
-  it.each(['admin', 'hr'])('rejects %s from employee-only face enrollment', async (role) => {
-    mocks.select.mockResolvedValue({ ...active, role });
+  it('allows an active HR account with its own employee ID', async () => {
+    const hrAccount = { ...active, role: 'hr' };
+    mocks.select.mockResolvedValue(hrAccount);
+    await expect(resolveFaceEmployee({ id: active.id, employeeId: 'SPOOFED' })).resolves.toEqual({ ok: true, employee: hrAccount });
+    expect(mocks.query).toHaveBeenCalledWith(active.id);
+  });
+
+  it('rejects Admin from employee self-enrollment', async () => {
+    const admin = { ...active, role: 'admin' };
+    mocks.select.mockResolvedValue(admin);
     await expect(resolveFaceEmployee({ id: active.id })).resolves.toMatchObject({ ok: false, code: 'employee-role-required', status: 403 });
+  });
+
+  it('gives HR a clear error when the authenticated account has no employee ID', async () => {
+    mocks.select.mockResolvedValue({ ...active, role: 'hr', employeeId: '' });
+    await expect(resolveFaceEmployee({ id: active.id })).resolves.toMatchObject({ ok: false, code: 'employee-id-missing', status: 403, message: expect.stringContaining('employee ID') });
   });
 });

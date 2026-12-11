@@ -3,7 +3,10 @@ if (import.meta.env.PROD && !configuredApiUrl) {
   throw new Error("VITE_API_URL must be configured for a production frontend build.");
 }
 const developmentApiUrl = import.meta.env.DEV ? "http://localhost:5000/api" : "";
-export const API_BASE_URL = (configuredApiUrl || developmentApiUrl).replace(/\/+$/, "");
+const desktopApiUrl = import.meta.env.VITE_DESKTOP_BUILD && typeof window !== "undefined" && window.desktopInfo?.isDesktop
+  ? window.desktopInfo.apiBaseUrl
+  : "";
+export const API_BASE_URL = (desktopApiUrl || configuredApiUrl || developmentApiUrl).replace(/\/+$/, "");
 
 const TOKEN_KEY = "hrms-token";
 const UNAUTHORIZED_EVENT = "hrms:unauthorized";
@@ -34,6 +37,9 @@ export type AuditEvent = {
   metadata?: Record<string, unknown>;
   createdAt: string;
 };
+
+export type NotificationRecord = { _id: string; title: string; body: string; audience: 'all' | 'hr' | 'employee' | 'admin' | 'users'; recipients: string[]; isRead: boolean; createdAt: string };
+export type NotificationRecipient = { _id: string; name: string; email: string; employeeId?: string; role: ApiUser['role']; department?: string };
 
 export type EmployeeRole = "admin" | "hr" | "employee";
 
@@ -151,6 +157,9 @@ export type FaceAttendanceResult = { success: true; action: FaceAction; serverTi
 export type FaceAttempt = { _id: string; employee?: { _id?: string; name: string; employeeId?: string }; success: boolean; reason?: string; createdAt: string };
 export type FaceStatusEmployee = BackendEmployee & { enrolled: boolean; storedEnrollment?: boolean; available?: boolean; status: FaceStatus["status"]; enrolledAt: string | null };
 export type FaceAttemptListResponse = { items: FaceAttempt[]; total: number; page: number; pages: number };
+export type FaceSummaryAttendance = { date: string; checkIn: string | null; checkOut: string | null; method: AttendanceMethod; checkInMethod: AttendanceMethod | null; checkOutMethod: AttendanceMethod | null };
+export type FaceSummaryEmployee = { user: { id: string; name: string; employeeId: string | null; department: string | null }; enrolled: boolean; enrolledAt: string | null; attendance: FaceSummaryAttendance[] };
+export type FaceSummaryResponse = { available: boolean; items: FaceSummaryEmployee[]; total: number; page: number; limit: number; pages: number };
 
 export type AttendanceListFilters = {
   from?: string;
@@ -196,6 +205,7 @@ export type WorkLocationInput = {
   radiusMeters: number;
   isActive?: boolean;
 };
+export type SetupStatusItem = { key: string; label: string; complete: boolean; page: string; detail: string };
 
 export class ApiError extends Error {
   constructor(message: string, public readonly status: number) {
@@ -216,6 +226,26 @@ export function clearStoredToken(): void {
   if (typeof window !== "undefined") window.localStorage.removeItem(TOKEN_KEY);
 }
 
+export async function apiFetch(input: string | URL, init: RequestInit = {}): Promise<Response> {
+  const desktopInfo = typeof window === "undefined" ? undefined : window.desktopInfo;
+  if (!desktopInfo?.isDesktop) return fetch(input, init);
+
+  const request = new Request(input, init);
+  const body = request.body ? new Uint8Array(await request.arrayBuffer()) : undefined;
+  const proxied = await desktopInfo.requestApi({
+    url: request.url,
+    method: request.method,
+    headers: Array.from(request.headers.entries()),
+    ...(body ? { body } : {}),
+  });
+  const responseBody = proxied.body ? new Uint8Array(proxied.body) : null;
+  return new Response(responseBody, {
+    status: proxied.status,
+    statusText: proxied.statusText,
+    headers: proxied.headers,
+  });
+}
+
 export async function apiRequest<T>(
   path: string,
   init: RequestInit = {},
@@ -230,7 +260,7 @@ export async function apiRequest<T>(
 
   let response: Response;
   try {
-    response = await fetch(`${API_BASE_URL}${path}`, { ...init, headers });
+    response = await apiFetch(`${API_BASE_URL}${path}`, { ...init, headers });
   } catch {
     throw new ApiError("Unable to reach the Shashwat Hardware server. Check that it is running and try again.", 0);
   }
@@ -341,6 +371,10 @@ export const faceApi = {
   },
   statusMe() { return apiRequest<FaceStatus>("/face/status/me"); },
   statusList() { return apiRequest<{ available: boolean; items: FaceStatusEmployee[] }>("/face/status"); },
+  summary(filters: { from?: string; to?: string; employee?: string; page?: number; limit?: number } = {}) {
+    const query = new URLSearchParams(Object.entries(filters).filter((entry): entry is [string, string | number] => entry[1] !== undefined && entry[1] !== '').map(([key, value]) => [key, String(value)]));
+    return apiRequest<FaceSummaryResponse>(`/face/summary${query.size ? `?${query}` : ""}`);
+  },
   remove(employeeId?: string) {
     return apiRequest<{ success: true }>(employeeId ? `/face/enroll/${encodeURIComponent(employeeId)}` : "/face/enroll/me", { method: "DELETE" });
   },
@@ -387,11 +421,16 @@ export const locationApi = {
   },
   list() { return apiRequest<{ items: Array<WorkLocationInput & { _id: string; isActive: boolean }> }>("/locations"); },
   create(input: WorkLocationInput) { return apiRequest<{ item: WorkLocationInput & { _id: string } }>("/locations", { method: "POST", body: JSON.stringify(input) }); },
+  update(id: string, input: Partial<WorkLocationInput>) { return apiRequest<{ item: WorkLocationInput & { _id: string; isActive: boolean } }>(`/locations/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(input) }); },
   deactivate(id: string) { return apiRequest<{ success: true }>(`/locations/${encodeURIComponent(id)}`, { method: "DELETE" }); },
   assignments() { return apiRequest<{ items: unknown[] }>("/work-assignments"); },
   createAssignment(input: { employeeId: string; locationId: string; startsAt: string; endsAt: string; purpose: string }) {
     return apiRequest<{ item: unknown }>("/work-assignments", { method: "POST", body: JSON.stringify(input) });
   },
+};
+
+export const setupApi = {
+  status() { return apiRequest<{ items: SetupStatusItem[] }>("/setup/status"); },
 };
 
 export const dashboardApi = {
@@ -421,16 +460,16 @@ export const workforceApi = {
 
 async function leaveFileRequest(path: string, init: RequestInit): Promise<Response> {
   const token = getStoredToken();
-  const response = await fetch(`${API_BASE_URL}${path}`, { ...init, headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...init.headers } });
+  const response = await apiFetch(`${API_BASE_URL}${path}`, { ...init, headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...init.headers } });
   if (response.status === 401) { clearStoredToken(); if (typeof window !== 'undefined') window.dispatchEvent(new Event(UNAUTHORIZED_EVENT)); }
   if (!response.ok) { const body = await response.json().catch(() => null) as { message?: string } | null; throw new Error(body?.message || `Request failed with status ${response.status}`); }
   return response;
 }
 
 export const leaveApi = {
-  policy() { return apiRequest<{ policy: { isConfigured: boolean; approvalStatus: 'proposed' | 'company_approved'; approvedAt?: string; proposalNotice?: string; leaveTypes: LeaveType[] } }>('/leave/policy'); },
-  savePolicy(leaveTypes: LeaveType[]) { return apiRequest<{ policy: { isConfigured: boolean; approvalStatus: 'proposed' | 'company_approved'; leaveTypes: LeaveType[] } }>('/leave/policy', { method: 'PATCH', body: JSON.stringify({ leaveTypes }) }); },
-  approvePolicy(reason: string) { return apiRequest<{ policy: { approvalStatus: 'company_approved'; leaveTypes: LeaveType[] } }>('/leave/policy/approve', { method: 'POST', body: JSON.stringify({ reason, confirmCompanyApproval: true }) }); },
+  policy() { return apiRequest<{ policy: { isConfigured: boolean; approvalStatus: 'proposed' | 'company_approved'; approvedAt?: string; approvedBy?: string | { _id: string; name: string }; proposalNotice?: string; leaveTypes: LeaveType[] } }>('/leave/policy'); },
+  savePolicy(leaveTypes: LeaveType[]) { return apiRequest<{ policy: { isConfigured: boolean; approvalStatus: 'proposed' | 'company_approved'; approvedAt?: string; approvedBy?: string | { _id: string; name: string }; leaveTypes: LeaveType[] } }>('/leave/policy', { method: 'PATCH', body: JSON.stringify({ leaveTypes }) }); },
+  approvePolicy(reason: string) { return apiRequest<{ policy: { approvalStatus: 'company_approved'; approvedAt?: string; approvedBy?: string | { _id: string; name: string }; leaveTypes: LeaveType[] } }>('/leave/policy/approve', { method: 'POST', body: JSON.stringify({ reason, confirmCompanyApproval: true }) }); },
   previewDays(startDate: string, endDate: string, duration: 'full' | 'half_am' | 'half_pm' = 'full') { const query = new URLSearchParams({ startDate, endDate, duration }); return apiRequest<{ calendar: { code: string; name: string; weeklyOffDays: number[] }; days: LeaveRequestRecord['dateBreakdown']; requestedDays: number }>(`/leave/calendar/days?${query}`); },
   async uploadAttachment(file: File) { const response = await leaveFileRequest('/leave/attachments', { method: 'POST', headers: { 'Content-Type': file.type, 'X-File-Name': file.name.replace(/[^\x20-\x7E]/g, '_') }, body: file }); return response.json() as Promise<{ attachment: { _id: string; originalName: string; contentType: string } }>; },
   async downloadAttachment(id: string) { return (await leaveFileRequest(`/leave/attachments/${encodeURIComponent(id)}`, {})).blob(); },
@@ -471,11 +510,26 @@ export const payrollApi = {
   revisions(id: string) { return apiRequest<{ items: PayrollRevisionRecord[] }>(`/payroll/${encodeURIComponent(id)}/revisions`); },
   myPayslips() { return apiRequest<{ items: PayrollRecord[] }>('/payroll/me'); },
   async payslip(id: string): Promise<Blob> {
-    const token = getStoredToken(); const response = await fetch(`${API_BASE_URL}/payroll/${encodeURIComponent(id)}/payslip`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    const token = getStoredToken(); const response = await apiFetch(`${API_BASE_URL}/payroll/${encodeURIComponent(id)}/payslip`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
     if (response.status === 401) { clearStoredToken(); if (typeof window !== 'undefined') window.dispatchEvent(new Event(UNAUTHORIZED_EVENT)); }
     if (!response.ok) { const payload = await response.json().catch(() => null) as { message?: string } | null; throw new Error(payload?.message || `Request failed with status ${response.status}`); }
     return response.blob();
   },
+};
+
+export const notificationApi = {
+  list() { return apiRequest<{ items: NotificationRecord[] }>('/notifications'); },
+  unreadCount() { return apiRequest<{ count: number }>('/notifications/unread-count'); },
+  recipients() { return apiRequest<{ items: NotificationRecipient[] }>('/notifications/recipients'); },
+  create(input: { title: string; body: string; audience: NotificationRecord['audience']; recipients?: string[] }) { return apiRequest<{ item: NotificationRecord }>('/notifications', { method: 'POST', body: JSON.stringify(input) }); },
+  markRead(id: string) { return apiRequest<{ item: NotificationRecord }>(`/notifications/${encodeURIComponent(id)}/read`, { method: 'PATCH' }); },
+  markAllRead() { return apiRequest<{ modified: number }>('/notifications/read-all', { method: 'POST' }); },
+};
+
+export type AttendanceReportRow = { employeeId: string; name: string; employeeCode: string; role: ApiUser['role']; department: string; present: number; absent: number; late: number; leave: number; overtimeHours: number; attendancePercent: number; scheduledDays: number };
+export type AttendanceReportDay = { date: string; present: number; absent: number; late: number; leave: number; overtimeHours: number; attendancePercent: number; scheduledDays: number };
+export const reportApi = {
+  attendance(from: string, to: string, department?: string, trendEmployeeId?: string) { const params = new URLSearchParams({ from, to }); if (department) params.set('department', department); if (trendEmployeeId) params.set('trendEmployeeId', trendEmployeeId); return apiRequest<{ rows: AttendanceReportRow[]; daily: AttendanceReportDay[]; employeeDaily: Array<{ employeeId: string; name: string; department: string; daily: AttendanceReportDay[] }>; departments: string[]; range: { from: string; to: string } }>(`/reports/attendance?${params}`); },
 };
 
 export const shiftApi = {

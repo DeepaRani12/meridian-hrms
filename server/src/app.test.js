@@ -8,6 +8,7 @@ Object.assign(process.env, {
   NODE_ENV: 'production',
   CLIENT_URL: 'https://shashwat-hrms-test-web.onrender.com',
   CORS_ORIGINS: 'https://shashwat-hrms-test-web.onrender.com',
+  DESKTOP_CORS_ORIGIN: 'app://hrms',
   WEBAUTHN_RP_ID: 'shashwat-hrms-test-web.onrender.com',
   WEBAUTHN_ORIGINS: 'https://shashwat-hrms-test-web.onrender.com',
   MONGO_URI: '',
@@ -40,6 +41,34 @@ describe('Render test deployment HTTP policy', () => {
     const localhost = await fetch(`${apiOrigin}/api/health`, { headers: { Origin: 'http://localhost:8080' } });
     expect(localhost.status).toBe(403);
     expect(localhost.headers.get('access-control-allow-origin')).toBeNull();
+  });
+
+  it('allows the exact desktop origin and Authorization preflight', async () => {
+    const response = await fetch(`${apiOrigin}/api/auth/login`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'app://hrms',
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'authorization,content-type',
+      },
+    });
+    expect(response.status).toBe(204);
+    expect(response.headers.get('access-control-allow-origin')).toBe('app://hrms');
+    expect(response.headers.get('access-control-allow-methods')).toContain('POST');
+    expect(response.headers.get('access-control-allow-headers')).toContain('Authorization');
+  });
+
+  it('does not allow another custom origin', async () => {
+    const response = await fetch(`${apiOrigin}/api/auth/login`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'app://untrusted',
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'authorization,content-type',
+      },
+    });
+    expect(response.status).toBe(204);
+    expect(response.headers.get('access-control-allow-origin')).toBeNull();
   });
 
   it('reports unavailable until MongoDB is connected', async () => {

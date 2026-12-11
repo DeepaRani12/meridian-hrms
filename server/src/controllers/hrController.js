@@ -12,6 +12,7 @@ import AttendancePolicy from '../models/AttendancePolicy.js';
 import LeaveRequest from '../models/LeaveRequest.js';
 import LeavePolicy from '../models/LeavePolicy.js';
 import { localDateTimeToUtc } from '../services/timeZone.js';
+import { resolveCompanyTimeZone } from '../services/companyTimeZone.js';
 import { config } from '../config.js';
 import { FACE_MATCHING_OPERATIONAL, isFaceProfileUsable } from '../services/faceModel.js';
 
@@ -176,10 +177,10 @@ export async function manualAttendance(req, res) {
   const user = await User.findOne({ employeeId: parsed.data.employeeId, role: { $in: ['hr', 'employee'] }, isActive: true });
   if (!user) return res.status(404).json({ message: 'Active employee not found' });
   const policy = await AttendancePolicy.findOne({ key: 'company', isConfigured: true }).select('timeZone');
-  if (!policy) return res.status(503).json({ message: 'An Admin must configure the company attendance timezone before manual attendance can be recorded' });
+  const timeZone = resolveCompanyTimeZone(policy?.timeZone, config.attendanceTimezone);
   const checkIn = parsed.data.checkIn ? new Date(parsed.data.checkIn) : new Date();
   const checkOut = parsed.data.checkOut ? new Date(parsed.data.checkOut) : undefined;
-  if (localDate(checkIn, policy.timeZone) !== parsed.data.date) return res.status(400).json({ message: 'The attendance date must match the check-in date in the configured company timezone' });
+  if (localDate(checkIn, timeZone) !== parsed.data.date) return res.status(400).json({ message: 'The attendance date must match the check-in date in the company timezone' });
   if (checkOut && checkOut <= checkIn) return res.status(400).json({ message: 'Check-out must be later than check-in' });
   try {
     const item = await Attendance.create({ employee: user.id, date: parsed.data.date, checkIn, checkOut, method: 'manual', checkInMethod: 'manual', ...(checkOut ? { checkOutMethod: 'manual' } : {}), workingHours: checkOut ? Math.max(0, (checkOut - checkIn) / 3600000) : 0 });
@@ -201,12 +202,12 @@ export async function createCorrection(req, res) {
   }).refine((data) => data.checkIn || data.checkOut, 'At least one punch time is required').safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'Provide a date, at least one requested punch, and a correction reason' });
   const policy = await AttendancePolicy.findOne({ key: 'company', isConfigured: true });
-  if (!policy) return res.status(503).json({ message: 'An Admin must configure the company timezone before requesting attendance corrections' });
+  const timeZone = resolveCompanyTimeZone(policy?.timeZone, config.attendanceTimezone);
   let requestedCheckIn;
   let requestedCheckOut;
   try {
-    requestedCheckIn = parsed.data.checkIn ? localDateTimeToUtc(parsed.data.date, parsed.data.checkIn, policy.timeZone) : undefined;
-    requestedCheckOut = parsed.data.checkOut ? localDateTimeToUtc(parsed.data.date, parsed.data.checkOut, policy.timeZone) : undefined;
+    requestedCheckIn = parsed.data.checkIn ? localDateTimeToUtc(parsed.data.date, parsed.data.checkIn, timeZone) : undefined;
+    requestedCheckOut = parsed.data.checkOut ? localDateTimeToUtc(parsed.data.date, parsed.data.checkOut, timeZone) : undefined;
   } catch {
     return res.status(400).json({ message: 'The requested local time is invalid for the configured company timezone' });
   }

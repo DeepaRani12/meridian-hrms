@@ -20,7 +20,7 @@ const localDate = (date: Date) => `${date.getFullYear()}-${String(date.getMonth(
 const isManagerRole = (role: ApiUser["role"]) => role === "admin" || role === "hr";
 
 function DemoBadge() {
-  return <span className="inline-flex items-center gap-2 rounded-sm border border-meridian-amber/40 bg-meridian-amber/10 px-3 py-2 text-xs font-bold tracking-wide text-foreground">SIMULATION MODE — SIMULATED BIOMETRIC SCANNER</span>;
+  return <span className="inline-flex items-center gap-2 rounded-sm border border-meridian-amber/40 bg-meridian-amber/10 px-3 py-2 text-xs font-bold tracking-wide text-foreground">DEMO / SIMULATION — NO REAL FINGERPRINT AUTHENTICATION</span>;
 }
 
 function Metric({ label, value, icon: Icon }: { label: string; value: string | number; icon: typeof Users }) {

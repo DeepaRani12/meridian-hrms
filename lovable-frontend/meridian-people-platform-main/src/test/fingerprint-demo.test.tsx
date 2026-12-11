@@ -61,8 +61,8 @@ describe("fingerprint attendance demo identity and isolation", () => {
   it("shows the authenticated employee profile and scopes all actions and history to that identity", async () => {
     render(<FingerprintDemo />);
 
-    expect(screen.getByText("SIMULATION MODE — SIMULATED BIOMETRIC SCANNER")).toBeInTheDocument();
-    expect(screen.queryByText(/\bDEMO\b|Lovable|Meridian/i)).not.toBeInTheDocument();
+    expect(screen.getByText("DEMO / SIMULATION — NO REAL FINGERPRINT AUTHENTICATION")).toBeInTheDocument();
+    expect(screen.queryByText(/Lovable|Meridian/i)).not.toBeInTheDocument();
     expect(await screen.findByText("My authenticated profile")).toBeInTheDocument();
     expect(screen.getByText("Sushma Nair")).toBeInTheDocument();
     expect(screen.getByText("EMP042")).toBeInTheDocument();

@@ -51,10 +51,43 @@ describe('employee attendance actions', () => {
     expect(await screen.findByRole('tab', { name: 'Face enrollment' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Punch In' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Punch Out' })).toBeDisabled();
-    expect(screen.getByText(/not presentation-attack detection/)).toBeInTheDocument();
+    expect(screen.getByText('Record check-in and check-out with your face.')).toBeInTheDocument();
+    expect(screen.getByText(/do not provide strong protection against replay/)).toBeInTheDocument();
     const paths = fetchMock.mock.calls.map(([input]) => new URL(String(input)).pathname);
     expect(paths).toContain('/api/face/status/me');
     expect(paths.some((path) => path.endsWith('/face/enroll') || path.endsWith('/face/verify-attendance'))).toBe(false);
+  });
+
+  it('gives HR self-service face actions and an employee-only summary view', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith('/face/status/me')) return json({ enrolled: false, storedEnrollment: false, available: true, status: 'not-enrolled', enrolledAt: null, consentGivenAt: null, consentVersion: null, currentConsentVersion: 'v1', modelVersion: 'face-model-v1' });
+      if (path.endsWith('/face/summary')) return json({ available: true, total: 1, page: 1, limit: 20, pages: 1, items: [{ user: { id: 'employee-1', name: 'Employee One', employeeId: 'EMP-1', department: 'Ops' }, enrolled: true, enrolledAt: '2026-01-02T00:00:00Z', attendance: [{ date: '2026-03-01', checkIn: '2026-03-01T03:00:00Z', checkOut: null, method: 'face', checkInMethod: 'face', checkOutMethod: null }] }] });
+      return json({ items: [] });
+    }));
+    const fetchMock = vi.mocked(fetch);
+    render(<FaceRecognition user={{ id: 'hr-self', name: 'HR User', email: 'hr@example.test', employeeId: 'HR-1', role: 'hr' }} />);
+    expect(await screen.findByRole('tab', { name: 'Face enrollment' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Punch In' })).toBeDisabled();
+    expect(screen.getByRole('tab', { name: 'Employee face status' })).toBeInTheDocument();
+    await screen.getByRole('tab', { name: 'Employee face status' }).click();
+    expect(await screen.findByText(/Employee One/)).toBeInTheDocument();
+    expect(screen.getByText(/Face enrollment: Yes/)).toBeInTheDocument();
+    const paths = fetchMock.mock.calls.map(([input]) => new URL(String(input)).pathname);
+    expect(paths).toContain('/api/face/summary');
+    expect(paths).toContain('/api/face/status/me');
+  });
+
+  it('keeps Admin in the manager view without self-service enrollment tabs', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith('/face/summary')) return json({ available: true, total: 1, page: 1, limit: 20, pages: 1, items: [{ user: { id: 'hr-1', name: 'HR User', employeeId: 'HR-1', department: 'People' }, enrolled: false, enrolledAt: null, attendance: [] }] });
+      return json({ items: [] });
+    }));
+    render(<FaceRecognition user={{ id: 'admin-self', name: 'Admin User', email: 'admin@example.test', role: 'admin' }} />);
+    expect(await screen.findByRole('heading', { name: 'Employee face enrollment and attendance' })).toBeInTheDocument();
+    expect(screen.getByText(/HR User/)).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'Face enrollment' })).not.toBeInTheDocument();
   });
 
   it('shows the real enrollment eligibility state on the employee overview', async () => {
