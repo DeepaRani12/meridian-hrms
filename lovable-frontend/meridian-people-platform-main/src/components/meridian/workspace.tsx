@@ -24,7 +24,7 @@ import { AttendanceCorrections, AttendanceManagement, EmployeeAttendanceHistory 
 import { EmployeePortal } from "@/components/meridian/employee-portal";
 import { DeviceAttendanceAction, DeviceManagement } from "@/components/meridian/device-authentication";
 import { LocationManagement, UserManagement } from "@/components/meridian/management";
-import { AuditTrail, ManagementOverview } from "@/components/meridian/operations-overview";
+import { ManagementOverview } from "@/components/meridian/operations-overview";
 import { AccountSettings } from "@/components/meridian/account-settings";
 import { WorkforceOperations } from "@/components/meridian/workforce-operations";
 import { LeaveManagement } from "@/components/meridian/leave-management";
@@ -33,6 +33,7 @@ import { ShiftManagement } from "@/components/meridian/shift-management";
 import { NotificationCenter } from "@/components/meridian/notification-center";
 import { ReportsManagement } from "@/components/meridian/reports-management";
 import { CompanySettings } from "@/components/meridian/company-settings";
+import { SecurityPrivacyPage } from "@/components/meridian/security-privacy";
 import {
   devices, employees as seedEmployees, formatINR, locations,
   pageTitles, requests as seedRequests, roleDetails, shifts, workspaceNavigation,
@@ -457,7 +458,7 @@ export function WorkspaceApp({ role, user, page }: { role: WorkspaceRole; user: 
         {activePage === "devices" ? <DeviceManagement user={user} /> : null}
         {(role === "admin" || role === "hr") && activePage === "locations" ? <LocationManagement role={role} /> : null}
         {activePage === "permissions" && role === "admin" ? <UserManagement /> : null}
-        {activePage === "security" && role === "admin" ? <AuditTrail /> : null}
+        {activePage === "security" ? <SecurityPrivacyPage role={role} /> : null}
         {(role === "admin" || role === "hr") && activePage === "profile" ? <AccountSettings user={user} /> : null}
         {(role === "admin" || role === "hr") && activePage === "payroll" ? <PayrollManagement role={role} /> : null}
         {(role === "admin" || role === "hr") && activePage === "shifts" ? <ShiftManagement role={role} /> : null}

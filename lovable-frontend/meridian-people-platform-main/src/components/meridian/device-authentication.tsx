@@ -6,6 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { ApiError, attendanceApi, deviceApi, locationApi, type ApiUser, type AttendancePolicy, type BackendAttendance, type DeviceCredential } from '@/lib/api';
 import { authenticateDevice, registerDevice } from '@/lib/device-auth';
 import { formatAttendanceTime, formatWorkingHours } from '@/lib/attendance-data';
+import { AttendanceMachineManagement } from '@/components/meridian/attendance-machines';
 
 const messageFor = (error: unknown) => error instanceof ApiError ? error.message : error instanceof Error ? error.message : 'The device request failed.';
 type CredentialAction = { kind: 'revoke' | 'lost'; item: DeviceCredential };
@@ -85,8 +86,9 @@ export function DeviceManagement({ user }: { user: ApiUser }) {
   }
 
   return <div className="space-y-5">
+    {(user.role === 'admin' || user.role === 'hr') && <AttendanceMachineManagement role={user.role} />}
     <section className="rounded-md border border-border bg-card">
-      <div className="border-b border-border px-5 py-4"><div className="flex items-center gap-2"><ShieldCheck className="size-5 text-meridian-blue" /><h2 className="font-bold">My device authenticators</h2></div><p className="mt-1 text-sm text-muted-foreground">WebAuthn verifies a registered public-key credential with device user verification. Shashwat Hardware never receives fingerprint or Face ID data.</p></div>
+      <div className="border-b border-border px-5 py-4"><div className="flex items-center gap-2"><ShieldCheck className="size-5 text-meridian-blue" /><h2 className="font-bold">My login devices (phone/laptop)</h2></div><p className="mt-1 text-sm text-muted-foreground">Register a phone or laptop to verify your sign-in and attendance. Device biometrics stay on your device.</p></div>
       <form onSubmit={(event) => void enroll(event)} className="grid gap-4 p-5 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
         <label className="grid gap-2 text-sm font-bold">Device name<Input required minLength={1} maxLength={80} value={label} onChange={(event) => setLabel(event.target.value)} placeholder="My phone" /></label>
         <label className="grid gap-2 text-sm font-bold">Confirm account password<Input type="password" required autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} /></label>

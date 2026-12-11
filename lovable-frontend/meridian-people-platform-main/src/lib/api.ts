@@ -197,6 +197,36 @@ export type AttendancePolicy = {
   standardDailyHours: number | null;
 };
 
+export type CompanyPrivacySettings = {
+  companyName: string;
+  privacyRetentionText: string;
+  privacyContactName: string;
+  privacyContactEmail: string;
+  privacyLastUpdated: string | null;
+};
+
+export type AttendanceMachineRecord = {
+  _id: string;
+  name: string;
+  serialNumber: string;
+  workLocation: string | { _id: string; name: string; type: 'office' | 'client_site' };
+  timeZone: string;
+  modelNote: string;
+  isActive: boolean;
+  lastSeenAt?: string;
+  lastPunchAt?: string;
+  status: string;
+};
+
+export type AttendanceMachineMapping = {
+  _id: string;
+  employee: { _id: string; employeeId: string; name: string; department?: string; role: ApiUser['role']; isActive: boolean };
+  deviceUserId: string;
+  cardNumber?: string;
+  attendanceMode: 'office_machine' | 'onsite_phone' | 'either';
+  isActive: boolean;
+};
+
 export type WorkLocationInput = {
   name: string;
   type: "office" | "client_site";
@@ -405,6 +435,30 @@ export const locationApi = {
   assignments() { return apiRequest<{ items: unknown[] }>("/work-assignments"); },
   createAssignment(input: { employeeId: string; locationId: string; startsAt: string; endsAt: string; purpose: string }) {
     return apiRequest<{ item: unknown }>("/work-assignments", { method: "POST", body: JSON.stringify(input) });
+  },
+};
+
+export const privacyApi = {
+  get() { return apiRequest<{ settings: CompanyPrivacySettings }>('/company/privacy'); },
+  update(settings: Omit<CompanyPrivacySettings, 'privacyLastUpdated'>) {
+    return apiRequest<{ settings: CompanyPrivacySettings }>('/company/privacy', { method: 'PATCH', body: JSON.stringify(settings) });
+  },
+};
+
+export const attendanceMachineApi = {
+  list() { return apiRequest<{ items: AttendanceMachineRecord[] }>('/attendance-machines'); },
+  create(input: { name: string; serialNumber: string; workLocation: string; timeZone: string; modelNote: string; isActive: boolean }) {
+    return apiRequest<{ item: AttendanceMachineRecord }>('/attendance-machines', { method: 'POST', body: JSON.stringify(input) });
+  },
+  update(id: string, input: Partial<{ name: string; serialNumber: string; workLocation: string; timeZone: string; modelNote: string; isActive: boolean }>) {
+    return apiRequest<{ item: AttendanceMachineRecord }>(`/attendance-machines/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(input) });
+  },
+  mappings(id: string) { return apiRequest<{ items: AttendanceMachineMapping[] }>(`/attendance-machines/${encodeURIComponent(id)}/mappings`); },
+  createMapping(id: string, input: { employeeId: string; deviceUserId: string; cardNumber?: string; attendanceMode: AttendanceMachineMapping['attendanceMode'] }) {
+    return apiRequest<{ item: AttendanceMachineMapping }>(`/attendance-machines/${encodeURIComponent(id)}/mappings`, { method: 'POST', body: JSON.stringify(input) });
+  },
+  updateMapping(machineId: string, mappingId: string, input: Partial<{ employeeId: string; deviceUserId: string; cardNumber: string; attendanceMode: AttendanceMachineMapping['attendanceMode']; isActive: boolean }>) {
+    return apiRequest<{ item: AttendanceMachineMapping }>(`/attendance-machines/${encodeURIComponent(machineId)}/mappings/${encodeURIComponent(mappingId)}`, { method: 'PATCH', body: JSON.stringify(input) });
   },
 };
 

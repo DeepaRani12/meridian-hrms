@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { Bell, CalendarDays, Clock3, KeyRound, LayoutDashboard, LogOut, ScanFace, Smartphone, Timer, UserRound, WalletCards } from 'lucide-react';
+import { Bell, CalendarDays, Clock3, KeyRound, LayoutDashboard, LockKeyhole, LogOut, ScanFace, Smartphone, Timer, UserRound, WalletCards } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { AttendanceCorrections, EmployeeAttendanceHistory } from '@/components/meridian/attendance';
@@ -9,6 +9,7 @@ import { useAuth } from '@/lib/auth-context';
 import { authApi, notificationApi, type ApiUser } from '@/lib/api';
 import { pageTitles } from '@/lib/meridian-data';
 import { FaceAttendanceSummary, FaceRecognition } from '@/components/meridian/face-recognition';
+import { SecurityPrivacyPage } from '@/components/meridian/security-privacy';
 import { WorkforceOperations } from '@/components/meridian/workforce-operations';
 import { LeaveManagement } from '@/components/meridian/leave-management';
 import { PayrollManagement } from '@/components/meridian/payroll-management';
@@ -66,6 +67,7 @@ export function EmployeePortal({ user, page }: { user: ApiUser; page: string }) 
     { label: 'Overtime', page: 'overtime', icon: Timer },
     { label: 'Payslips', page: 'payslips', icon: WalletCards },
     { label: 'Notifications', page: 'notifications', icon: Bell },
+    { label: 'Security & privacy', page: 'security', icon: LockKeyhole },
   ];
   const pageAvailableToRole = nav.some((item) => item.page === page) || page === 'fingerprint';
 
@@ -89,6 +91,7 @@ export function EmployeePortal({ user, page }: { user: ApiUser; page: string }) 
       {page === 'shifts' && <ShiftManagement role="employee" />}
       {page === 'profile' && <div className="space-y-5"><section className="rounded-md border border-border bg-card p-5"><h2 className="font-bold">Account information</h2><dl className="mt-4 grid gap-4 sm:grid-cols-2">{[['Email', user.email], ['Employee ID', user.employeeId], ['Department', user.department], ['Designation', user.designation], ['Role', user.role]].map(([label, value]) => <div key={label}><dt className="text-xs text-muted-foreground">{label}</dt><dd className="mt-1 font-semibold">{value || 'Not provided'}</dd></div>)}</dl><form onSubmit={(event) => void saveProfile(event)} className="mt-5 grid gap-4 border-t border-border pt-5 sm:max-w-xl"><label className="grid gap-2 text-sm font-bold">Name<Input required minLength={2} maxLength={120} value={profileName} onChange={(event) => setProfileName(event.target.value)} /></label><label className="grid gap-2 text-sm font-bold">Phone<Input maxLength={32} value={profilePhone} onChange={(event) => setProfilePhone(event.target.value)} /></label><Button disabled={savingProfile}>{savingProfile ? 'Saving…' : 'Save profile'}</Button></form></section><section className="rounded-md border border-border bg-card p-5"><h2 className="font-bold">Change password</h2><form onSubmit={(event) => void changePassword(event)} className="mt-4 grid gap-4 sm:max-w-xl"><label className="grid gap-2 text-sm font-bold">Current password<Input type="password" required autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} /></label><label className="grid gap-2 text-sm font-bold">New password<Input type="password" required minLength={12} autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></label><label className="grid gap-2 text-sm font-bold">Confirm new password<Input type="password" required minLength={12} autoComplete="new-password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} /></label>{passwordError && <p role="alert" className="text-sm text-meridian-red">{passwordError}</p>}{passwordNotice && <p role="status" className="text-sm text-meridian-green">{passwordNotice}</p>}<Button disabled={savingPassword}><KeyRound className="size-4" />{savingPassword ? 'Saving…' : 'Update password'}</Button></form></section></div>}
       {page === 'notifications' && <NotificationCenter role="employee" />}
+      {page === 'security' && <SecurityPrivacyPage role="employee" />}
       {page === 'fingerprint' && <section className="rounded-md border border-border bg-card p-8"><h2 className="font-bold">Device authentication is available in My devices and My attendance</h2><p className="mt-2 text-sm text-muted-foreground">This route does not capture fingerprints. Your phone’s platform authenticator may use biometrics or another device method.</p></section>}
     </main>
   </div>;

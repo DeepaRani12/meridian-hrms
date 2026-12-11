@@ -22,6 +22,8 @@ import * as notificationsModule from './controllers/notificationController.js';
 import * as paymentModule from './controllers/paymentController.js';
 import * as setupModule from './controllers/setupController.js';
 import * as reportModule from './controllers/reportController.js';
+import * as attendanceMachineModule from './controllers/attendanceMachineController.js';
+import * as privacySettingsModule from './controllers/privacySettingsController.js';
 
 // Express 4 does not forward rejected async-handler promises to error middleware.
 const withAsyncErrors = (controller) => Object.fromEntries(Object.entries(controller).map(([name, handler]) => [name,
@@ -42,6 +44,8 @@ const notifications = withAsyncErrors(notificationsModule);
 const payments = withAsyncErrors(paymentModule);
 const setup = withAsyncErrors(setupModule);
 const reports = withAsyncErrors(reportModule);
+const attendanceMachines = withAsyncErrors(attendanceMachineModule);
+const privacySettings = withAsyncErrors(privacySettingsModule);
 const app = express();
 app.use(helmet());
 // Keep local development origins explicit and exact. Production origins must be
@@ -148,6 +152,14 @@ app.get('/api/attendance/policy', locations.getPolicy);
 app.patch('/api/attendance/policy', allow('admin'), locations.updatePolicy);
 app.get('/api/setup/status', allow('admin'), setup.status);
 app.get('/api/reports/attendance', allow('admin', 'hr'), reports.attendanceReport);
+app.get('/api/company/privacy', privacySettings.getPrivacySettings);
+app.patch('/api/company/privacy', allow('admin'), privacySettings.updatePrivacySettings);
+app.get('/api/attendance-machines', allow('admin', 'hr'), attendanceMachines.listMachines);
+app.post('/api/attendance-machines', allow('admin'), attendanceMachines.createMachine);
+app.patch('/api/attendance-machines/:machineId', allow('admin'), attendanceMachines.updateMachine);
+app.get('/api/attendance-machines/:machineId/mappings', allow('admin', 'hr'), attendanceMachines.listMappings);
+app.post('/api/attendance-machines/:machineId/mappings', allow('admin'), attendanceMachines.createMapping);
+app.patch('/api/attendance-machines/:machineId/mappings/:mappingId', allow('admin'), attendanceMachines.updateMapping);
 app.get('/api/locations', allow('admin', 'hr'), locations.listLocations);
 app.post('/api/locations', allow('admin'), locations.createLocation);
 app.patch('/api/locations/:locationId', allow('admin'), locations.updateLocation);
