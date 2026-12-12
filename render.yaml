@@ -53,7 +53,7 @@ services:
     branch: deployment-test
     rootDir: lovable-frontend/meridian-people-platform-main
     buildCommand: npm ci && npm run build:render
-    staticPublishPath: dist
+    staticPublishPath: .output/public
     envVars:
       - key: NODE_VERSION
         value: 24.22.1

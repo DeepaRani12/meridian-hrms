@@ -29,5 +29,5 @@ declare module '@tanstack/react-start' {
     tailwindcss(),
     tsconfigPaths(),
   ],
-  build: { outDir: "dist", emptyOutDir: true },
+  build: { outDir: ".output/public", emptyOutDir: true },
 });
