@@ -1,33 +1,28 @@
-import tailwindcss from "@tailwindcss/vite";
-import { tanstackRouter } from "@tanstack/router-plugin/vite";
-import react from "@vitejs/plugin-react";
-import { defineConfig } from "vite";
-import tsconfigPaths from "vite-tsconfig-paths";
+import { defineConfig } from "@lovable.dev/vite-tanstack-config";
+import { createRequire } from "node:module";
+import path from "node:path";
+
+const require = createRequire(import.meta.url);
+
+const faceApiNodeEntry = require.resolve("@vladmandic/face-api");
+
+const faceApiBrowserEntry = path.join(
+  path.dirname(faceApiNodeEntry),
+  "face-api.esm.js"
+);
 
 export default defineConfig({
-  plugins: [
-    tanstackRouter({
-      target: "react",
-      autoCodeSplitting: true,
-      codeSplittingOptions: {
-        splitBehavior: ({ routeId }) =>
-          routeId === "/workspace/$role/$page" || routeId === "/kiosk" ? undefined : [],
+  vite: {
+    resolve: {
+      alias: {
+        "@vladmandic/face-api": faceApiBrowserEntry,
       },
-      routeTreeFileFooter: [
-        `import type { getRouter } from './router.tsx'
-import type { startInstance } from './start.ts'
-declare module '@tanstack/react-start' {
-  interface Register {
-    ssr: true
-    router: Awaited<ReturnType<typeof getRouter>>
-    config: Awaited<ReturnType<typeof startInstance.getOptions>>
-  }
-}`,
-      ],
-    }),
-    react(),
-    tailwindcss(),
-    tsconfigPaths(),
-  ],
-  build: { outDir: ".output/public", emptyOutDir: true },
+    },
+  },
+
+  tanstackStart: {
+    spa: {
+      enabled: true,
+    },
+  },
 });
