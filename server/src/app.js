@@ -23,7 +23,9 @@ import * as paymentModule from './controllers/paymentController.js';
 import * as setupModule from './controllers/setupController.js';
 import * as reportModule from './controllers/reportController.js';
 import * as attendanceMachineModule from './controllers/attendanceMachineController.js';
+import * as iclockModule from './controllers/iclockController.js';
 import * as privacySettingsModule from './controllers/privacySettingsController.js';
+import { iclockRateLimiters } from './middleware/iclockRateLimit.js';
 
 // Express 4 does not forward rejected async-handler promises to error middleware.
 const withAsyncErrors = (controller) => Object.fromEntries(Object.entries(controller).map(([name, handler]) => [name,
@@ -45,12 +47,14 @@ const payments = withAsyncErrors(paymentModule);
 const setup = withAsyncErrors(setupModule);
 const reports = withAsyncErrors(reportModule);
 const attendanceMachines = withAsyncErrors(attendanceMachineModule);
+const iclock = withAsyncErrors(iclockModule);
 const privacySettings = withAsyncErrors(privacySettingsModule);
 const app = express();
 app.use(helmet());
 // Keep local development origins explicit and exact. Production origins must be
 // configured through CLIENT_URL/CORS_ORIGINS; wildcard credentialed CORS is not used.
 const isProduction = process.env.NODE_ENV === 'production';
+app.set('trust proxy', isProduction ? 1 : false);
 if (isProduction) {
   let frontendOrigin;
   try {
@@ -100,6 +104,12 @@ app.use((req, res, next) => {
 });
 // Razorpay signs the original bytes. This route must run before express.json().
 app.post('/api/payments/razorpay/webhook', express.raw({ type: 'application/json', limit: '1mb' }), payments.razorpayWebhook);
+const iclockLimits = [iclockRateLimiters.byIp, iclockRateLimiters.bySerial];
+app.get('/iclock/cdata', ...iclockLimits, iclock.handshake);
+app.post('/iclock/cdata', ...iclockLimits, express.raw({ type: () => true, limit: '64kb' }), iclock.receiveAttlog);
+app.get('/iclock/getrequest', ...iclockLimits, iclock.getRequest);
+app.get('/iclock/devicecmd', ...iclockLimits, iclock.deviceCommand);
+app.post('/iclock/devicecmd', ...iclockLimits, express.raw({ type: () => true, limit: '64kb' }), iclock.deviceCommand);
 app.use(express.json({ limit: "32kb" }));
 app.use(morgan("tiny"));
 const authLimiter = rateLimit({
@@ -160,6 +170,10 @@ app.patch('/api/attendance-machines/:machineId', allow('admin'), attendanceMachi
 app.get('/api/attendance-machines/:machineId/mappings', allow('admin', 'hr'), attendanceMachines.listMappings);
 app.post('/api/attendance-machines/:machineId/mappings', allow('admin'), attendanceMachines.createMapping);
 app.patch('/api/attendance-machines/:machineId/mappings/:mappingId', allow('admin'), attendanceMachines.updateMapping);
+app.get('/api/attendance-machines/review', allow('admin', 'hr'), iclock.listPunchReview);
+app.get('/api/attendance-machines/:machineId/punches', allow('admin', 'hr'), iclock.listMachinePunches);
+app.post('/api/attendance-machines/events/:eventId/retry', allow('admin', 'hr'), iclock.retryPunch);
+app.post('/api/attendance-machines/events/:eventId/dismiss', allow('admin', 'hr'), iclock.dismissPunch);
 app.get('/api/locations', allow('admin', 'hr'), locations.listLocations);
 app.post('/api/locations', allow('admin'), locations.createLocation);
 app.patch('/api/locations/:locationId', allow('admin'), locations.updateLocation);

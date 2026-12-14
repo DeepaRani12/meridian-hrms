@@ -1,36 +1,64 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Activity, AlertTriangle, LoaderCircle, Users } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { auditApi, dashboardApi, locationApi, type AuditEvent } from '@/lib/api';
+import { auditApi, dashboardApi, locationApi, reportApi, type AttendanceReportDay, type AuditEvent } from '@/lib/api';
 import { mapAttendance } from '@/lib/attendance-data';
 
 const explain = (error: unknown) => error instanceof Error ? error.message : 'Unable to load this report.';
+const formatCount = (value: number) => value.toLocaleString(undefined, { maximumFractionDigits: 2 });
 
 export function ManagementOverview({ role }: { role: 'admin' | 'hr' }) {
   const [data, setData] = useState<Awaited<ReturnType<typeof dashboardApi.overview>> | null>(null);
   const [timeZone, setTimeZone] = useState('Asia/Kolkata');
+  const [todayAttendance, setTodayAttendance] = useState<AttendanceReportDay | null>(null);
+  const [attendanceBreakdownMessage, setAttendanceBreakdownMessage] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     let active = true;
-    setLoading(true); setError('');
-    Promise.all([dashboardApi.overview(), locationApi.policy()]).then(([result, response]) => {
-      if (!active) return;
-      setData(result);
-      if (response.policy.isConfigured && response.policy.timeZone) setTimeZone(response.policy.timeZone);
-    }).catch((cause: unknown) => { if (active) setError(explain(cause)); }).finally(() => { if (active) setLoading(false); });
+    setLoading(true); setError(''); setTodayAttendance(null); setAttendanceBreakdownMessage('');
+    const load = async () => {
+      try {
+        const [result, response] = await Promise.all([dashboardApi.overview(), locationApi.policy()]);
+        if (!active) return;
+        setData(result);
+        const configuredTimeZone = response.policy.isConfigured ? response.policy.timeZone : null;
+        if (!configuredTimeZone) {
+          setAttendanceBreakdownMessage('Configure the company attendance policy to view scheduled attendance counts.');
+          return;
+        }
+        setTimeZone(configuredTimeZone);
+        const today = new Intl.DateTimeFormat('en-CA', { timeZone: configuredTimeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+        try {
+          const report = await reportApi.attendance(today, today);
+          if (active) setTodayAttendance(report.daily.find((item) => item.date === today) ?? null);
+        } catch (cause: unknown) {
+          if (active) setAttendanceBreakdownMessage(`Attendance breakdown unavailable: ${explain(cause)}`);
+        }
+      } catch (cause: unknown) {
+        if (active) setError(explain(cause));
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    void load();
     return () => { active = false; };
   }, [retry]);
   return <div className="dashboard-grid"><section className="col-span-12 rounded-md border border-border bg-card"><header className="border-b border-border p-5"><h2 className="font-bold">{role === 'hr' ? 'HR workforce summary' : 'Live workforce summary'}</h2><p className="mt-1 text-sm text-muted-foreground">Values come from authorized Express and MongoDB records. Metrics without configured policy are omitted.</p></header>
     {error && <div role="alert" className="m-5 rounded-sm bg-meridian-red/10 p-4 text-sm text-meridian-red">{error}<Button className="ml-3" size="sm" variant="outline" onClick={() => setRetry((value) => value + 1)}>Retry</Button></div>}
     {loading ? <p role="status" className="p-10 text-center text-sm text-muted-foreground"><LoaderCircle className="mr-2 inline size-4 animate-spin" />Loading workforce summary…</p> : !error && data && <><div className="grid gap-4 p-5 sm:grid-cols-2 xl:grid-cols-4">{[
       { label: 'Active staff accounts', value: data.activeEmployees, icon: Users },
-      { label: data.attendancePolicyConfigured ? 'Attendance records today' : 'Attendance today · timezone not configured', value: data.presentToday ?? '—', icon: Activity },
+      { label: data.attendancePolicyConfigured ? 'Attendance records today (all statuses)' : 'Attendance records · timezone not configured', value: data.presentToday ?? '—', icon: Activity },
       { label: data.faceMatchingAvailable ? 'Usable face-match profiles' : 'Usable face profiles · unavailable', value: data.faceMatchingAvailable ? data.faceEnrolled : 0, icon: Users },
       { label: 'Failed face attempts · last 24h', value: data.failedAttemptsToday, icon: AlertTriangle },
-    ].map(({ label, value, icon: Icon }) => <article key={label} className="rounded-sm border border-border p-4"><div className="flex items-center justify-between"><p className="text-xs text-muted-foreground">{label}</p><Icon className="size-4 text-meridian-blue" /></div><p className="mt-2 text-2xl font-bold tabular-nums">{value}</p></article>)}</div><div className="border-t border-border p-5"><h3 className="font-bold">Recent attendance records</h3>{data.recent.length === 0 ? <p className="mt-3 text-sm text-muted-foreground">No attendance records are available.</p> : <div className="mt-3 overflow-x-auto"><table className="meridian-table min-w-[760px]"><thead><tr><th>EMPLOYEE</th><th>DATE</th><th>CHECK IN</th><th>CHECK OUT</th><th>CHECK-IN METHOD</th><th>CHECK-OUT METHOD</th></tr></thead><tbody>{data.recent.map((raw) => { const item = mapAttendance(raw, timeZone); return <tr key={item.id}><td>{item.employeeName} · {item.employeeId || '—'}</td><td>{item.date}</td><td>{item.checkIn}</td><td>{item.checkOut}</td><td className="capitalize">{item.checkInMethod}</td><td className="capitalize">{item.checkOutMethod}</td></tr>; })}</tbody></table></div>}</div></>}
-    <p className="border-t border-border px-5 py-4 text-xs text-muted-foreground">Leave approvals, scheduled absences, payroll totals and late-arrival metrics are not shown because their company rules or live workflows are not configured.</p>
+    ].map(({ label, value, icon: Icon }) => <article key={label} className="rounded-sm border border-border p-4"><div className="flex items-center justify-between"><p className="text-xs text-muted-foreground">{label}</p><Icon className="size-4 text-meridian-blue" /></div><p className="mt-2 text-2xl font-bold tabular-nums">{value}</p></article>)}</div><div className="border-t border-border p-5"><h3 className="font-bold">Today&apos;s attendance breakdown</h3><p className="mt-1 text-xs text-muted-foreground">Computed from real attendance, configured work schedules, and approved leave. Day totals can be fractional.</p>{attendanceBreakdownMessage ? <p role="status" className="mt-3 text-sm text-muted-foreground">{attendanceBreakdownMessage}</p> : !todayAttendance || todayAttendance.scheduledDays === 0 ? <p role="status" className="mt-3 text-sm text-muted-foreground">No scheduled attendance data is available for today.</p> : <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{[
+      { label: 'Present', value: todayAttendance.present },
+      { label: 'Absent', value: todayAttendance.absent },
+      { label: 'Late arrivals', value: todayAttendance.late },
+      { label: 'On leave', value: todayAttendance.leave },
+    ].map((item) => <article key={item.label} className="rounded-sm border border-border p-4"><p className="text-xs text-muted-foreground">{item.label}</p><p className="mt-2 text-2xl font-bold tabular-nums">{formatCount(item.value)}</p></article>)}</div>}</div><div className="border-t border-border p-5"><h3 className="font-bold">Recent attendance records</h3>{data.recent.length === 0 ? <p className="mt-3 text-sm text-muted-foreground">No attendance records are available.</p> : <div className="mt-3 overflow-x-auto"><table className="meridian-table min-w-[760px]"><thead><tr><th>EMPLOYEE</th><th>DATE</th><th>CHECK IN</th><th>CHECK OUT</th><th>CHECK-IN METHOD</th><th>CHECK-OUT METHOD</th></tr></thead><tbody>{data.recent.map((raw) => { const item = mapAttendance(raw, timeZone); return <tr key={item.id}><td>{item.employeeName} · {item.employeeId || '—'}</td><td>{item.date}</td><td>{item.checkIn}</td><td>{item.checkOut}</td><td className="capitalize">{item.checkInMethod}</td><td className="capitalize">{item.checkOutMethod}</td></tr>; })}</tbody></table></div>}</div></>}
+    <p className="border-t border-border px-5 py-4 text-xs text-muted-foreground">Payroll totals and other workflow metrics are omitted unless their company rules or live workflows are configured.</p>
   </section></div>;
 }
 

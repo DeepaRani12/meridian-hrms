@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { AttendanceMachineActivity } from '@/components/meridian/attendance-machine-activity';
+import { AttendanceMachineSetup } from '@/components/meridian/attendance-machine-setup';
 import {
-  API_BASE_URL, attendanceMachineApi, employeeApi, locationApi,
+  attendanceMachineApi, employeeApi, locationApi,
   type AttendanceMachineMapping, type AttendanceMachineRecord, type WorkLocationInput,
 } from '@/lib/api';
 
@@ -40,16 +42,6 @@ export function AttendanceMachineManagement({ role }: { role: Role }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [copied, setCopied] = useState('');
-
-  const serverDetails = useMemo(() => {
-    try {
-      const url = new URL(API_BASE_URL);
-      return { hostname: url.hostname, port: url.port || (url.protocol === 'https:' ? '443' : '80') };
-    } catch {
-      return { hostname: 'Backend URL is not configured', port: 'Not configured' };
-    }
-  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -148,35 +140,13 @@ export function AttendanceMachineManagement({ role }: { role: Role }) {
     });
   }
 
-  async function copyValue(label: string, value: string) {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(label);
-      setError('');
-    } catch (cause) {
-      setError(cause instanceof Error ? `Could not copy ${label.toLowerCase()}: ${cause.message}` : `Could not copy ${label.toLowerCase()}.`);
-    }
-  }
-
-  const copyRow = (label: string, value: string) => <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-border p-3"><div><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 break-all font-mono text-sm">{value}</p></div><Button type="button" size="sm" variant="outline" onClick={() => void copyValue(label, value)}>{copied === label ? 'Copied' : 'Copy'}</Button></div>;
   const selectedMachine = machines.find((machine) => machine._id === selectedMachineId);
 
   return <section className="space-y-5 rounded-md border border-border bg-card p-5">
     <header><h2 className="text-lg font-bold">Attendance machines</h2><p className="mt-1 text-sm text-muted-foreground">Manage office terminals and connect each machine user ID to an employee. This section does not replace phone or laptop login devices.</p></header>
     {error && <p role="alert" className="rounded-sm bg-meridian-red/10 p-3 text-sm text-meridian-red">{error}<Button className="ml-2" size="sm" variant="outline" onClick={() => void load()}>Retry</Button></p>}
     {notice && <p role="status" className="rounded-sm bg-meridian-green/10 p-3 text-sm text-meridian-green">{notice}</p>}
-    <section className="rounded-sm border border-border p-4">
-      <h3 className="font-semibold">Machine setup instructions</h3>
-      <p className="mt-1 text-sm text-muted-foreground">These are setup values only. The ADMS receiver is not enabled yet; no machine punches are accepted by this registry.</p>
-      <div className="mt-3 grid gap-2 sm:grid-cols-2">
-        {copyRow('Server Mode', 'ADMS')}
-        {copyRow('Enable Domain Name', 'ON')}
-        {copyRow('Server Address (hostname only)', serverDetails.hostname)}
-        {copyRow('Server Port', serverDetails.port)}
-        {copyRow('Serial number setup', 'Register the serial number here first. Unknown machine serials will be rejected when the receiver is enabled.')}
-      </div>
-      <p className="mt-3 text-xs text-muted-foreground">The exact ZKTeco Push Service 3.0.6S payload and command behavior must be confirmed on the real device before the receiver is enabled.</p>
-    </section>
+    <AttendanceMachineSetup machine={selectedMachine} />
 
     {loading ? <p role="status" className="p-5 text-sm text-muted-foreground">Loading attendance machines…</p> : machines.length === 0 ? <p className="rounded-sm bg-muted/40 p-4 text-sm text-muted-foreground">No attendance machines are registered yet.</p> : <div className="overflow-x-auto"><table className="meridian-table min-w-[760px]"><thead><tr><th>MACHINE</th><th>SERIAL</th><th>LOCATION</th><th>STATUS</th><th>LAST PUNCH</th>{admin && <th />}</tr></thead><tbody>{machines.map((machine) => <tr key={machine._id}><td><p className="font-semibold">{machine.name}</p><p className="text-xs text-muted-foreground">{machine.isActive ? 'Active' : 'Inactive'} · {machine.timeZone}</p></td><td>{machine.serialNumber}</td><td>{locationName(machine.workLocation)}</td><td>{machine.status}</td><td>{machine.lastPunchAt ? new Date(machine.lastPunchAt).toLocaleString() : 'Never received'}</td>{admin && <td><Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => editMachine(machine)}>Edit</Button></td>}</tr>)}</tbody></table></div>}
 
@@ -205,5 +175,6 @@ export function AttendanceMachineManagement({ role }: { role: Role }) {
         <div className="flex items-end gap-2"><Button disabled={busy}>{busy ? 'Saving…' : editingMappingId ? 'Save employee setup' : 'Add employee setup'}</Button>{editingMappingId && <Button type="button" variant="outline" disabled={busy} onClick={() => { setEditingMappingId(''); setMappingForm(emptyMapping); }}>Cancel</Button>}</div>
       </form>}
     </section>
+    <AttendanceMachineActivity machineId={selectedMachineId} />
   </section>;
 }

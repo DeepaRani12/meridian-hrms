@@ -128,6 +128,14 @@ export type AttendanceCorrection = {
 };
 
 export type LeaveType = { code: string; name: string; isPaid: boolean; annualEntitlementDays: number | null; annualAllowanceDays?: number | null; monthlyAccrualDays: number; carryForwardAllowed: boolean; carryForwardLimitDays: number; encashmentAllowed: boolean; encashmentLimitDays: number; maxBalanceDays: number | null; minNoticeDays: number; attachmentRequired: boolean; requiresApproval: boolean; balanceTracked: boolean; isStatutory: boolean; isConfigurable: boolean; isActive: boolean };
+export type LeavePolicyRecord = {
+  isConfigured: boolean;
+  approvalStatus: 'proposed' | 'company_approved';
+  approvedBy?: string | { _id?: string; name: string } | null;
+  approvedAt?: string | null;
+  proposalNotice?: string;
+  leaveTypes: LeaveType[];
+};
 export type LeaveRequestRecord = { _id: string; employee: string | { _id: string; name: string; employeeId?: string; department?: string }; leaveTypeCode: string; startDate: string; endDate: string; duration: 'full' | 'half_am' | 'half_pm'; requestedDays: number; dateBreakdown: Array<{ date: string; kind: 'working' | 'weekly_off' | 'holiday'; holidayName?: string; fraction: number }>; attachment?: string | { _id: string; originalName: string; contentType: string }; reason: string; status: 'pending' | 'approved' | 'rejected' | 'cancelled'; reviewedBy?: { name: string; role: string }; reviewRemarks?: string; createdAt: string };
 export type LeaveBalanceRecord = { leaveTypeCode: string; name: string; isPaid: boolean; balanceTracked: boolean; balanceDays: number | null; annualEntitlementDays: number | null; monthlyAccrualDays: number };
 export type LeaveLedgerRecord = { _id: string; employee: string; leaveTypeCode: string; year: number; period: string; action: 'accrual' | 'usage' | 'cancellation' | 'adjustment' | 'lwp' | 'carry_forward'; days: number; balanceAfter?: number; reference?: string; reason: string; actor: string; createdAt: string };
@@ -225,6 +233,22 @@ export type AttendanceMachineMapping = {
   cardNumber?: string;
   attendanceMode: 'office_machine' | 'onsite_phone' | 'either';
   isActive: boolean;
+};
+export type RawPunchEventRecord = {
+  _id: string;
+  machine: string | { _id: string; name: string; serialNumber: string };
+  serialNumber: string;
+  deviceUserId: string;
+  deviceTime: string;
+  serverTime: string;
+  verifyType: 'face' | 'card' | 'pin' | 'other';
+  status: 'processed' | 'unmapped' | 'duplicate' | 'rejected' | 'error';
+  reason: string;
+  clockDrift: boolean;
+  clockDriftMs: number;
+  lowConfidence: boolean;
+  attendance?: string | { _id: string; date: string; checkIn?: string; checkOut?: string } | null;
+  dismissedAt?: string | null;
 };
 
 export type WorkLocationInput = {
@@ -460,6 +484,18 @@ export const attendanceMachineApi = {
   updateMapping(machineId: string, mappingId: string, input: Partial<{ employeeId: string; deviceUserId: string; cardNumber: string; attendanceMode: AttendanceMachineMapping['attendanceMode']; isActive: boolean }>) {
     return apiRequest<{ item: AttendanceMachineMapping }>(`/attendance-machines/${encodeURIComponent(machineId)}/mappings/${encodeURIComponent(mappingId)}`, { method: 'PATCH', body: JSON.stringify(input) });
   },
+  punches(id: string, limit = 30) {
+    return apiRequest<{ items: RawPunchEventRecord[] }>(`/attendance-machines/${encodeURIComponent(id)}/punches?limit=${limit}`);
+  },
+  review(limit = 50) {
+    return apiRequest<{ items: RawPunchEventRecord[] }>(`/attendance-machines/review?limit=${limit}`);
+  },
+  retryPunch(id: string) {
+    return apiRequest<{ status: RawPunchEventRecord['status'] }>(`/attendance-machines/events/${encodeURIComponent(id)}/retry`, { method: 'POST' });
+  },
+  dismissPunch(id: string) {
+    return apiRequest<{ status: 'dismissed' }>(`/attendance-machines/events/${encodeURIComponent(id)}/dismiss`, { method: 'POST' });
+  },
 };
 
 export const dashboardApi = {
@@ -515,9 +551,9 @@ async function leaveFileRequest(path: string, init: RequestInit): Promise<Respon
 }
 
 export const leaveApi = {
-  policy() { return apiRequest<{ policy: { isConfigured: boolean; approvalStatus: 'proposed' | 'company_approved'; approvedAt?: string; proposalNotice?: string; leaveTypes: LeaveType[] } }>('/leave/policy'); },
-  savePolicy(leaveTypes: LeaveType[]) { return apiRequest<{ policy: { isConfigured: boolean; approvalStatus: 'proposed' | 'company_approved'; leaveTypes: LeaveType[] } }>('/leave/policy', { method: 'PATCH', body: JSON.stringify({ leaveTypes }) }); },
-  approvePolicy(reason: string) { return apiRequest<{ policy: { approvalStatus: 'company_approved'; leaveTypes: LeaveType[] } }>('/leave/policy/approve', { method: 'POST', body: JSON.stringify({ reason, confirmCompanyApproval: true }) }); },
+  policy() { return apiRequest<{ policy: LeavePolicyRecord }>('/leave/policy'); },
+  savePolicy(leaveTypes: LeaveType[]) { return apiRequest<{ policy: LeavePolicyRecord }>('/leave/policy', { method: 'PATCH', body: JSON.stringify({ leaveTypes }) }); },
+  approvePolicy(reason: string) { return apiRequest<{ policy: LeavePolicyRecord }>('/leave/policy/approve', { method: 'POST', body: JSON.stringify({ reason, confirmCompanyApproval: true }) }); },
   previewDays(startDate: string, endDate: string, duration: 'full' | 'half_am' | 'half_pm' = 'full') { const query = new URLSearchParams({ startDate, endDate, duration }); return apiRequest<{ calendar: { code: string; name: string; weeklyOffDays: number[] }; days: LeaveRequestRecord['dateBreakdown']; requestedDays: number }>(`/leave/calendar/days?${query}`); },
   async uploadAttachment(file: File) { const response = await leaveFileRequest('/leave/attachments', { method: 'POST', headers: { 'Content-Type': file.type, 'X-File-Name': file.name.replace(/[^\x20-\x7E]/g, '_') }, body: file }); return response.json() as Promise<{ attachment: { _id: string; originalName: string; contentType: string } }>; },
   async downloadAttachment(id: string) { return (await leaveFileRequest(`/leave/attachments/${encodeURIComponent(id)}`, {})).blob(); },
