@@ -43,6 +43,12 @@ describe("backend employee mapping", () => {
     const records = [backendRecord, { ...backendRecord, _id: "mongo-2", employeeId: "EMP002", name: "Maya Iyer", department: "People", designation: "People Partner" }].map(mapBackendEmployee);
     expect(filterDirectoryEmployees(records, "software", "All departments").map((item) => item.employeeId)).toEqual(["EMP001"]);
     expect(filterDirectoryEmployees(records, "", "People").map((item) => item.employeeId)).toEqual(["EMP002"]);
+    const [first, second] = records;
+    if (!first || !second) throw new Error("Expected two mapped directory records");
+    expect(filterDirectoryEmployees([
+      { ...first, primaryWorkLocation: "location-1" },
+      { ...second, primaryWorkLocation: "location-2" },
+    ], "", "All departments", "location-2").map((item) => item.employeeId)).toEqual(["EMP002"]);
   });
 });
 

@@ -40,6 +40,7 @@ export type EmployeeRole = "admin" | "hr" | "employee";
 export type BackendEmployee = {
   _id: string;
   employeeId?: string;
+  primaryWorkLocation?: string | { _id: string; name: string } | null;
   name: string;
   email: string;
   phone?: string;
@@ -56,6 +57,7 @@ export type BackendEmployee = {
 };
 
 export type EmployeeInput = {
+  employeeId?: string;
   name: string;
   email: string;
   phone?: string;
@@ -72,6 +74,27 @@ export type EmployeeListResponse = {
   page: number;
   pages: number;
 };
+export type EmployeeSetupCheck = { key: string; label: string; complete: boolean; page: string };
+export type EmployeeSetupReadiness = {
+  year: number;
+  employeeCount: number;
+  needsSetupCount: number;
+  counts: Record<string, { label: string; missing: number }>;
+  items: Array<{ employee: BackendEmployee & { primaryWorkLocation?: { _id: string; name: string; isActive: boolean } | null }; checks: EmployeeSetupCheck[] }>;
+};
+export type Employee360Record = {
+  employee: BackendEmployee & { primaryWorkLocation?: { _id: string; name: string; type: 'office' | 'client_site'; isActive: boolean } | null };
+  month: string;
+  shift: WorkShiftRecord | null;
+  attendanceMode: 'office_machine' | 'onsite_phone' | 'either';
+  machineMappings: AttendanceMachineMapping[];
+  lastMachinePunch: RawPunchEventRecord | null;
+  attendanceSummary: { days: number; present: number; absent: number; hours: number };
+  leaveBalances: Array<{ leaveTypeCode: string; name: string; balanceDays: number | null; balanceExists: boolean }>;
+  salaryStructure: SalaryStructureRecord | null;
+  latestPayroll: { month: string; status: PayrollRecord['status'] } | null;
+  setup: EmployeeSetupCheck[];
+};
 
 export type EmployeeMutationUser = {
   id: string;
@@ -83,6 +106,25 @@ export type EmployeeMutationUser = {
   designation?: string;
 };
 
+export type EmployeeCodeMigrationPreview = {
+  previewOnly: true;
+  highestExistingSequence: number;
+  mappings: Array<{
+    userId: string;
+    name: string;
+    role: "hr" | "employee";
+    joiningDate: string | null;
+    oldCode: string | null;
+    newCode: string;
+  }>;
+  rollback: Array<{
+    userId: string;
+    name: string;
+    restoreCode: string | null;
+    codeToRevert: string;
+  }>;
+};
+
 export type AttendanceStatus = "present" | "half-day" | "absent";
 export type AttendanceMethod = "face" | "manual" | "device";
 
@@ -91,8 +133,19 @@ export type AttendanceEmployeeReference = string | {
   name: string;
   employeeId?: string;
   department?: string;
+  primaryWorkLocation?: string | { _id: string; name: string } | null;
 };
-export type AttendanceLocationEvidence = { type: 'office' | 'approved_outdoor'; distanceMeters: number; accuracyMeters: number; evaluatedAt: string };
+export type AttendanceLocationEvidence = {
+  type: 'office' | 'approved_outdoor';
+  distanceMeters?: number;
+  accuracyMeters?: number;
+  evaluatedAt?: string;
+  source?: string;
+  machine?: string | { _id: string; name?: string; serialNumber?: string };
+  workLocation?: string | { _id: string; name?: string };
+  location?: string | { _id: string; name?: string };
+};
+export type AttendanceSource = 'machine' | 'face' | 'phone' | 'manual';
 
 export type BackendAttendance = {
   _id: string;
@@ -108,6 +161,10 @@ export type BackendAttendance = {
   status: AttendanceStatus;
   checkInLocation?: AttendanceLocationEvidence;
   checkOutLocation?: AttendanceLocationEvidence;
+  source?: AttendanceSource;
+  flags?: { late: boolean; early: boolean; missingCheckIn: boolean; missingCheckOut: boolean };
+  otherLocation?: boolean;
+  rawPunches?: Array<RawPunchEventRecord & { rawLine?: string; machine?: string | { _id: string; name: string; serialNumber: string } }>;
   createdAt?: string;
   updatedAt?: string;
 };
@@ -144,10 +201,20 @@ export type HolidayRecord = { _id: string; calendar: string | { _id: string; cod
 export type OvertimeRequestRecord = { _id: string; employee: string | { _id: string; name: string; employeeId?: string; department?: string }; date: string; hours: number; reason: string; status: 'pending' | 'approved' | 'rejected'; createdAt: string };
 export type PayrollSettings = { isConfigured: boolean; standardDailyHours?: number; workingDaysMode?: 'calendar_minus_weekly_offs' | 'fixed'; fixedWorkingDays?: number; weeklyOffDays?: number[]; missingAttendanceTreatment?: 'block' | 'unpaid'; deductionsProration?: 'full_month' | 'pro_rata'; overtimeEnabled?: boolean; overtimeMultiplier?: number; overtimeMinMinutesPerDay?: number; maxOvertimeHoursPerMonth?: number; halfDayDeductionFactor?: number; currency?: string };
 export type PayrollComponent = { name: string; amount: number };
-export type SalaryStructureRecord = { _id: string; employee: string | { _id: string; name: string; employeeId?: string }; basic: number; hra: number; professionalTax?: number; overtimeRatePerHour?: number; allowances: PayrollComponent[]; deductions: PayrollComponent[]; effectiveFrom: string; isActive: boolean };
+export type SalaryStructureRecord = { _id: string; employee: string | { _id: string; name: string; employeeId?: string }; basic: number; hra: number; professionalTax?: number; overtimeRatePerHour?: number; allowances: PayrollComponent[]; deductions: PayrollComponent[]; effectiveFrom: string; effectiveTo?: string | null; isActive: boolean };
 export type PayrollRecord = { _id: string; employee: string | { _id: string; name: string; employeeId?: string; department?: string }; month: string; salarySnapshot: Record<string, unknown>; attendanceSummary: Record<string, number>; earnings: Array<PayrollComponent & { adjustment?: boolean }>; deductions: Array<PayrollComponent & { adjustment?: boolean }>; adjustments?: Array<{ reason: string; changes: Array<{ type: 'earning' | 'deduction'; name: string; amount: number }>; actor: string; at: string }>; overtimeHours: number; overtimePay: number; gross: number; totalDeductions?: number; payableDays?: number; currency?: string; net: number; status: 'pending' | 'calculated' | 'reviewed' | 'finalized' | 'reversed' | 'paid' | 'draft'; warnings: string[] };
 export type PayrollRunIssue = { employee?: string; employeeId?: string; employeeName?: string; code: string; message: string };
 export type PayrollRun = { _id: string; month: string; status: 'pending' | 'calculating' | 'calculated' | 'reviewed' | 'finalizing' | 'finalized'; eligibleEmployeeCount: number; calculatedEmployeeCount: number; issues: PayrollRunIssue[]; calculatedAt?: string; reviewedAt?: string; finalizedAt?: string };
+export type PayrollPrecheck = {
+  month: string;
+  employeeCount: number;
+  blockedEmployeeCount: number;
+  counts: Record<string, number>;
+  items: Array<{
+    employee: { _id: string; name: string; employeeId: string; role: 'employee' | 'hr'; department: string };
+    blockers: Array<{ code: string; message: string; fixPage: string }>;
+  }>;
+};
 export type PayrollRevisionRecord = { _id: string; month: string; revision: number; action: 'recalculated' | 'reversed'; reason: string; actor: string | { name: string; role: ApiUser['role']; employeeId?: string }; snapshot: Record<string, unknown>; createdAt: string };
 export type WorkShiftRecord = { _id: string; name: string; startTime: string; endTime: string; endsNextDay: boolean; breakMinutes: number; gracePeriodMinutes: number; workDays: number[]; isActive: boolean };
 export type ShiftAssignmentRecord = { _id: string; employee: string | { _id: string; name: string; employeeId?: string; department?: string }; shift: WorkShiftRecord; effectiveFrom: string; effectiveTo?: string | null };
@@ -175,6 +242,9 @@ export type AttendanceListFilters = {
   employee?: string;
   status?: AttendanceStatus;
   method?: AttendanceMethod;
+  source?: AttendanceSource;
+  machine?: string;
+  location?: string;
 };
 
 export type ManualAttendanceInput = {
@@ -217,12 +287,13 @@ export type AttendanceMachineRecord = {
   _id: string;
   name: string;
   serialNumber: string;
-  workLocation: string | { _id: string; name: string; type: 'office' | 'client_site' };
+  workLocation: string | { _id: string; name: string; type: 'office' | 'client_site'; isActive?: boolean };
   timeZone: string;
   modelNote: string;
   isActive: boolean;
   lastSeenAt?: string;
   lastPunchAt?: string;
+  mappedEmployeeCount?: number;
   status: string;
 };
 
@@ -233,10 +304,12 @@ export type AttendanceMachineMapping = {
   cardNumber?: string;
   attendanceMode: 'office_machine' | 'onsite_phone' | 'either';
   isActive: boolean;
+  lastPunchAt?: string | null;
+  machine?: { _id: string; name: string; serialNumber: string; workLocation?: string | { _id: string; name: string } };
 };
 export type RawPunchEventRecord = {
   _id: string;
-  machine: string | { _id: string; name: string; serialNumber: string };
+  machine: string | { _id: string; name: string; serialNumber: string; workLocation?: string | { _id: string; name: string } };
   serialNumber: string;
   deviceUserId: string;
   deviceTime: string;
@@ -247,6 +320,7 @@ export type RawPunchEventRecord = {
   clockDrift: boolean;
   clockDriftMs: number;
   lowConfidence: boolean;
+  rawLine?: string;
   attendance?: string | { _id: string; date: string; checkIn?: string; checkOut?: string } | null;
   dismissedAt?: string | null;
 };
@@ -260,7 +334,7 @@ export type WorkLocationInput = {
   isActive?: boolean;
 };
 export type SetupStatusItem = { key: string; label: string; complete: boolean; page: string; detail: string };
-export type AttendanceReportRow = { employeeId: string; name: string; employeeCode: string; role: ApiUser['role']; department: string; present: number; absent: number; late: number; leave: number; overtimeHours: number; attendancePercent: number; scheduledDays: number };
+export type AttendanceReportRow = { employeeId: string; name: string; employeeCode: string; role: ApiUser['role']; department: string; present: number; absent: number; late: number; leave: number; overtimeHours: number; attendancePercent: number; scheduledDays: number; otherLocationPunches?: number };
 export type AttendanceReportDay = { date: string; present: number; absent: number; late: number; leave: number; overtimeHours: number; attendancePercent: number; scheduledDays: number };
 
 export class ApiError extends Error {
@@ -343,9 +417,10 @@ export const profileApi = {
 };
 
 export const employeeApi = {
-  list({ page = 1, limit = 20, search }: { page?: number; limit?: number; search?: string } = {}) {
+  list({ page = 1, limit = 20, search, location }: { page?: number; limit?: number; search?: string; location?: string } = {}) {
     const params = new URLSearchParams({ page: String(page), limit: String(limit) });
     if (search?.trim()) params.set("search", search.trim());
+    if (location?.trim()) params.set("location", location.trim());
     return apiRequest<EmployeeListResponse>(`/employees?${params.toString()}`);
   },
   create(input: EmployeeInput) {
@@ -354,11 +429,30 @@ export const employeeApi = {
       body: JSON.stringify(input),
     });
   },
+  previewIdMigration() {
+    return apiRequest<EmployeeCodeMigrationPreview>("/employees/id-migration-preview");
+  },
   update(employeeId: string, input: Partial<EmployeeInput>) {
     return apiRequest<{ user: EmployeeMutationUser }>(`/employees/${encodeURIComponent(employeeId)}`, {
       method: "PATCH",
       body: JSON.stringify(input),
     });
+  },
+  setPrimaryLocation(employeeObjectId: string, locationId: string) {
+    return apiRequest<{ employee: Pick<BackendEmployee, '_id' | 'employeeId' | 'primaryWorkLocation'> }>(`/employees/${encodeURIComponent(employeeObjectId)}/primary-location`, {
+      method: 'PATCH',
+      body: JSON.stringify({ locationId }),
+    });
+  },
+  setDepartmentPrimaryLocation(department: string, locationId: string) {
+    return apiRequest<{ matchedCount: number; modifiedCount: number }>('/employees/primary-location/department', {
+      method: 'PUT',
+      body: JSON.stringify({ department, locationId }),
+    });
+  },
+  profile360(employeeId: string, month?: string) {
+    const query = month ? `?month=${encodeURIComponent(month)}` : '';
+    return apiRequest<Employee360Record>(`/employees/${encodeURIComponent(employeeId)}/360${query}`);
   },
   deactivate(employeeId: string) {
     return apiRequest<{ success: true }>(`/employees/${encodeURIComponent(employeeId)}`, {
@@ -375,6 +469,9 @@ export const attendanceApi = {
     if (filters.employee) params.set("employee", filters.employee);
     if (filters.status) params.set("status", filters.status);
     if (filters.method) params.set("method", filters.method);
+    if (filters.source) params.set("source", filters.source);
+    if (filters.machine) params.set("machine", filters.machine);
+    if (filters.location) params.set("location", filters.location);
     const query = params.size ? `?${params.toString()}` : "";
     return apiRequest<AttendanceListResponse>(`/attendance${query}`);
   },
@@ -478,17 +575,20 @@ export const attendanceMachineApi = {
     return apiRequest<{ item: AttendanceMachineRecord }>(`/attendance-machines/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(input) });
   },
   mappings(id: string) { return apiRequest<{ items: AttendanceMachineMapping[] }>(`/attendance-machines/${encodeURIComponent(id)}/mappings`); },
-  createMapping(id: string, input: { employeeId: string; deviceUserId: string; cardNumber?: string; attendanceMode: AttendanceMachineMapping['attendanceMode'] }) {
+  employeeMappings(id: string) { return apiRequest<{ items: AttendanceMachineMapping[] }>(`/attendance-machines/employees/${encodeURIComponent(id)}/mappings`); },
+  createMapping(id: string, input: { employeeId: string; deviceUserId?: string; numericDeviceUserId?: string; cardNumber?: string; attendanceMode: AttendanceMachineMapping['attendanceMode'] }) {
     return apiRequest<{ item: AttendanceMachineMapping }>(`/attendance-machines/${encodeURIComponent(id)}/mappings`, { method: 'POST', body: JSON.stringify(input) });
   },
-  updateMapping(machineId: string, mappingId: string, input: Partial<{ employeeId: string; deviceUserId: string; cardNumber: string; attendanceMode: AttendanceMachineMapping['attendanceMode']; isActive: boolean }>) {
+  updateMapping(machineId: string, mappingId: string, input: Partial<{ employeeId: string; deviceUserId: string; numericDeviceUserId: string; cardNumber: string; attendanceMode: AttendanceMachineMapping['attendanceMode']; isActive: boolean }>) {
     return apiRequest<{ item: AttendanceMachineMapping }>(`/attendance-machines/${encodeURIComponent(machineId)}/mappings/${encodeURIComponent(mappingId)}`, { method: 'PATCH', body: JSON.stringify(input) });
   },
   punches(id: string, limit = 30) {
     return apiRequest<{ items: RawPunchEventRecord[] }>(`/attendance-machines/${encodeURIComponent(id)}/punches?limit=${limit}`);
   },
-  review(limit = 50) {
-    return apiRequest<{ items: RawPunchEventRecord[] }>(`/attendance-machines/review?limit=${limit}`);
+  review(limit = 50, location?: string) {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (location) params.set('location', location);
+    return apiRequest<{ items: RawPunchEventRecord[] }>(`/attendance-machines/review?${params.toString()}`);
   },
   retryPunch(id: string) {
     return apiRequest<{ status: RawPunchEventRecord['status'] }>(`/attendance-machines/events/${encodeURIComponent(id)}/retry`, { method: 'POST' });
@@ -499,20 +599,50 @@ export const attendanceMachineApi = {
 };
 
 export const dashboardApi = {
-  overview() {
-    return apiRequest<{ totalEmployees: number; activeEmployees: number; presentToday: number | null; attendancePolicyConfigured: boolean; faceMatchingAvailable?: boolean; faceEnrolled: number; failedAttemptsToday: number; recent: BackendAttendance[] }>("/dashboard");
+  overview(location?: string) {
+    const query = location ? `?location=${encodeURIComponent(location)}` : '';
+    return apiRequest<{
+      totalEmployees: number;
+      activeEmployees: number;
+      presentToday: number | null;
+      attendancePolicyConfigured: boolean;
+      faceMatchingAvailable?: boolean;
+      faceEnrolled: number;
+      failedAttemptsToday: number;
+      recent: BackendAttendance[];
+      locationId: string | null;
+      machinesOnline: number;
+      machinesOffline: number;
+      unmappedPunchesInReview: number;
+      employeesNeedingSetup: number;
+      locations: Array<{ _id: string; name: string; isActive: boolean }>;
+      locationSummaries: Array<{
+        location: { _id: string; name: string };
+        employeeCount: number;
+        machinesOnline: number;
+        machinesOffline: number;
+        presentToday: number | null;
+        absentToday: number | null;
+      }>;
+    }>(`/dashboard${query}`);
   },
 };
 
 export const setupApi = {
   status() { return apiRequest<{ items: SetupStatusItem[] }>("/setup/status"); },
+  employeeReadiness(filters: { location?: string; department?: string } = {}) {
+    const params = new URLSearchParams(Object.entries(filters).filter(([, value]) => Boolean(value)) as Array<[string, string]>);
+    return apiRequest<EmployeeSetupReadiness>(`/employees/setup-readiness${params.size ? `?${params}` : ''}`);
+  },
 };
 
 export const reportApi = {
-  attendance(from: string, to: string, department?: string, trendEmployeeId?: string) {
+  attendance(from: string, to: string, department?: string, trendEmployeeId?: string, filters: { source?: AttendanceSource; location?: string } = {}) {
     const params = new URLSearchParams({ from, to });
     if (department) params.set("department", department);
     if (trendEmployeeId) params.set("trendEmployeeId", trendEmployeeId);
+    if (filters.source) params.set('source', filters.source);
+    if (filters.location) params.set('location', filters.location);
     return apiRequest<{
       rows: AttendanceReportRow[];
       daily: AttendanceReportDay[];
@@ -584,6 +714,8 @@ export const payrollApi = {
   structures(employeeId?: string) { return apiRequest<{ items: SalaryStructureRecord[] }>(`/salary-structures${employeeId ? `?employeeId=${encodeURIComponent(employeeId)}` : ''}`); },
   myStructures() { return apiRequest<{ items: SalaryStructureRecord[] }>('/salary-structures/me'); },
   createStructure(input: { employeeId: string; basic: number; hra: number; professionalTax: number; overtimeRatePerHour: number; allowances: PayrollComponent[]; deductions: PayrollComponent[]; effectiveFrom: string }) { return apiRequest<{ item: SalaryStructureRecord }>('/salary-structures', { method: 'POST', body: JSON.stringify(input) }); },
+  endStructure(id: string, effectiveTo: string) { return apiRequest<{ item: SalaryStructureRecord }>(`/salary-structures/${encodeURIComponent(id)}/end-date`, { method: 'PATCH', body: JSON.stringify({ effectiveTo }) }); },
+  precheck(month: string) { return apiRequest<PayrollPrecheck>(`/payroll/precheck?month=${encodeURIComponent(month)}`); },
   preview(month: string, employeeId: string) { return apiRequest<{ item: PayrollRecord }>('/payroll/preview', { method: 'POST', body: JSON.stringify({ month, employeeId }) }); },
   generate(month: string, reason?: string) { return apiRequest<{ run: PayrollRun; items: PayrollRecord[] }>('/payroll/generate', { method: 'POST', body: JSON.stringify({ month, ...(reason ? { reason } : {}) }) }); },
   list(month: string) { return apiRequest<{ items: PayrollRecord[]; run: PayrollRun | null }>(`/payroll?month=${encodeURIComponent(month)}`); },

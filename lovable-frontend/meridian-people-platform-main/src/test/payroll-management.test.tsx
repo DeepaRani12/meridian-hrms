@@ -13,6 +13,7 @@ beforeEach(() => {
     if (path.endsWith('/salary-structures/me')) return json({ items: [] });
     if (path.endsWith('/payroll/me')) return json({ items: [] });
     if (path.endsWith('/salary-structures')) return json({ items: [] });
+    if (path.endsWith('/payroll/precheck')) return json({ month: '2026-12', employeeCount: 0, blockedEmployeeCount: 0, counts: {}, items: [] });
     if (path.endsWith('/employees')) return json({ items: [], total: 0, page: 1, pages: 1 });
     if (path.endsWith('/payroll/generate')) return json({ run: { _id: 'run1', month: '2026-12', status: 'calculated', eligibleEmployeeCount: 0, calculatedEmployeeCount: 0, issues: [] }, items: [] });
     if (path === '/api/payroll') return json({ items: [], run: null });
@@ -39,6 +40,35 @@ describe('PayrollManagement', () => {
     expect(screen.queryByText('Payroll policy')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Save salary structure' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Calculate monthly payroll' })).toBeEnabled();
+  });
+
+  it('shows payroll blockers with links to salary and holiday setup fixes', async () => {
+    const navigate = vi.fn();
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith('/payroll/precheck')) return json({
+        month: '2026-12', employeeCount: 1, blockedEmployeeCount: 1,
+        counts: { missing_structure: 1, missing_holiday_calendar: 1 },
+        items: [{
+          employee: { _id: 'employee-1', name: 'Aarav Sharma', employeeId: '1001', role: 'employee', department: 'Engineering' },
+          blockers: [
+            { code: 'missing_structure', message: 'No active salary structure covers this payroll month.', fixPage: 'payroll' },
+            { code: 'missing_holiday_calendar', message: 'No active holiday calendar applies to this employee.', fixPage: 'leave' },
+          ],
+        }],
+      });
+      if (path.endsWith('/payroll/settings')) return json({ settings: { isConfigured: true, standardDailyHours: 8, workingDaysMode: 'fixed', fixedWorkingDays: 26, weeklyOffDays: [0], missingAttendanceTreatment: 'block', deductionsProration: 'full_month', overtimeEnabled: false, overtimeMultiplier: 1, overtimeMinMinutesPerDay: 30, maxOvertimeHoursPerMonth: 0, halfDayDeductionFactor: 0.5, currency: 'INR' } });
+      if (path.endsWith('/salary-structures')) return json({ items: [] });
+      if (path.endsWith('/employees')) return json({ items: [], total: 0, page: 1, pages: 1 });
+      if (path === '/api/payroll') return json({ items: [], run: null });
+      return json({ items: [] });
+    });
+    render(<PayrollManagement role="hr" onNavigate={navigate} />);
+    expect(await screen.findByText('No active salary structure covers this payroll month.')).toBeInTheDocument();
+    expect(screen.getByText('No active holiday calendar applies to this employee.')).toBeInTheDocument();
+    const fixButtons = screen.getAllByRole('button', { name: 'Fix' });
+    fireEvent.click(fixButtons[1]!);
+    expect(navigate).toHaveBeenCalledWith('leave');
   });
 
   it('loads only own salary structures and finalized payslips for an employee', async () => {

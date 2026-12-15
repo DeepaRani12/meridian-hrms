@@ -4,6 +4,7 @@ import AttendanceMachineMapping from '../models/AttendanceMachineMapping.js';
 import AttendancePolicy from '../models/AttendancePolicy.js';
 import User from '../models/User.js';
 import WorkLocation from '../models/WorkLocation.js';
+import RawPunchEvent from '../models/RawPunchEvent.js';
 import { config } from '../config.js';
 import { recordAudit } from '../services/auditService.js';
 
@@ -18,7 +19,11 @@ const machineInput = z.object({
 });
 const mappingInput = z.object({
   employeeId: z.string().trim().min(1).max(80).optional(),
-  deviceUserId: z.string().trim().min(1).max(80),
+  deviceUserId: z.string().trim().min(1).max(80).optional(),
+  numericDeviceUserId: z.preprocess(
+    (value) => value === '' ? undefined : value,
+    z.string().trim().regex(/^[1-9]\d{0,11}$/).optional(),
+  ),
   cardNumber: z.string().trim().max(80).optional(),
   attendanceMode: z.enum(['office_machine', 'onsite_phone', 'either']),
   isActive: z.boolean().optional(),
@@ -38,8 +43,9 @@ function machineStatus(lastSeenAt, now = Date.now()) {
 }
 
 export async function listMachines(_req, res) {
-  const items = await AttendanceMachine.find().populate('workLocation', 'name type').sort({ name: 1 }).lean();
-  res.json({ items: items.map((item) => ({ ...item, status: machineStatus(item.lastSeenAt) })) });
+  const items = await AttendanceMachine.find().populate('workLocation', 'name type isActive').sort({ name: 1 }).lean();
+  const mappedCounts = await Promise.all(items.map((item) => AttendanceMachineMapping.countDocuments({ machine: item._id, isActive: true })));
+  res.json({ items: items.map((item, index) => ({ ...item, mappedEmployeeCount: mappedCounts[index], status: machineStatus(item.lastSeenAt) })) });
 }
 
 export async function createMachine(req, res) {
@@ -90,22 +96,50 @@ export async function listMappings(req, res) {
   if (!validId(req.params.machineId)) return errorResponse(res, 404, 'Attendance machine not found.');
   const machine = await AttendanceMachine.findById(req.params.machineId).select('_id');
   if (!machine) return errorResponse(res, 404, 'Attendance machine not found.');
-  const items = await AttendanceMachineMapping.find({ machine: machine.id }).populate('employee', 'employeeId name department role isActive').sort({ deviceUserId: 1 }).lean();
-  res.json({ items });
+  const [items, punches] = await Promise.all([
+    AttendanceMachineMapping.find({ machine: machine.id }).populate('employee', 'employeeId name department role isActive').sort({ deviceUserId: 1 }).lean(),
+    RawPunchEvent.aggregate([
+      { $match: { machine: machine._id } },
+      { $sort: { deviceTime: -1 } },
+      { $group: { _id: '$deviceUserId', lastPunchAt: { $first: '$deviceTime' } } },
+    ]),
+  ]);
+  const latestPunchByDeviceId = new Map(punches.map((item) => [item._id, item.lastPunchAt]));
+  res.json({ items: items.map((item) => ({ ...item, lastPunchAt: latestPunchByDeviceId.get(item.deviceUserId) || null })) });
+}
+
+export async function listEmployeeMappings(req, res) {
+  if (!validId(req.params.employeeId)) return errorResponse(res, 404, 'Employee not found.');
+  const employee = await User.findOne({ _id: req.params.employeeId, role: 'employee' }).select('_id');
+  if (!employee) return errorResponse(res, 404, 'Employee not found.');
+  const items = await AttendanceMachineMapping.find({ employee: employee.id })
+    .populate({ path: 'machine', select: 'name serialNumber workLocation', populate: { path: 'workLocation', select: 'name' } })
+    .sort({ createdAt: -1 }).lean();
+  const punches = await RawPunchEvent.aggregate([
+    { $match: { machine: { $in: items.map((item) => item.machine?._id).filter(Boolean) } } },
+    { $sort: { deviceTime: -1 } },
+    { $group: { _id: { machine: '$machine', deviceUserId: '$deviceUserId' }, lastPunchAt: { $first: '$deviceTime' } } },
+  ]);
+  const latestPunchByMapping = new Map(punches.map((item) => [`${item._id.machine}:${item._id.deviceUserId}`, item.lastPunchAt]));
+  res.json({ items: items.map((item) => ({
+    ...item,
+    lastPunchAt: latestPunchByMapping.get(`${item.machine?._id}:${item.deviceUserId}`) || null,
+  })) });
 }
 
 export async function createMapping(req, res) {
   if (!validId(req.params.machineId)) return errorResponse(res, 404, 'Active attendance machine not found.');
   const parsed = mappingInput.safeParse(req.body);
-  if (!parsed.success || !parsed.data.employeeId) return errorResponse(res, 400, 'Choose an employee and provide a device user ID and attendance mode.');
+  if (!parsed.success || !parsed.data.employeeId) return errorResponse(res, 400, 'Choose an employee and attendance mode.');
   const machine = await AttendanceMachine.findOne({ _id: req.params.machineId, isActive: true }).select('_id');
   if (!machine) return errorResponse(res, 404, 'Active attendance machine not found.');
-  const employee = await User.findOne({ employeeId: parsed.data.employeeId, role: 'employee', isActive: true }).select('_id');
+  const employee = await User.findOne({ employeeId: parsed.data.employeeId, role: 'employee', isActive: true }).select('_id employeeId');
   if (!employee) return errorResponse(res, 404, 'Choose an active employee with an employee code.');
-  const { employeeId: _employeeId, ...data } = parsed.data;
+  const { employeeId: _employeeId, numericDeviceUserId, ...data } = parsed.data;
   try {
     const item = await AttendanceMachineMapping.create({
       ...data,
+      deviceUserId: numericDeviceUserId || data.deviceUserId || employee.employeeId,
       cardNumber: data.cardNumber || undefined,
       machine: machine.id,
       employee: employee.id,
@@ -124,12 +158,20 @@ export async function updateMapping(req, res) {
   const parsed = mappingInput.partial().safeParse(req.body);
   if (!parsed.success || Object.keys(parsed.data || {}).length === 0) return errorResponse(res, 400, 'Provide valid mapping details to update.');
   const updates = { ...parsed.data };
+  const numericDeviceUserIdWasProvided = Object.hasOwn(req.body || {}, 'numericDeviceUserId');
+  const numericDeviceUserId = updates.numericDeviceUserId;
+  delete updates.numericDeviceUserId;
   let employee;
   if (updates.employeeId) {
-    employee = await User.findOne({ employeeId: updates.employeeId, role: 'employee', isActive: true }).select('_id');
+    employee = await User.findOne({ employeeId: updates.employeeId, role: 'employee', isActive: true }).select('_id employeeId');
     if (!employee) return errorResponse(res, 404, 'Choose an active employee with an employee code.');
     delete updates.employeeId;
     updates.employee = employee.id;
+  }
+  if (numericDeviceUserIdWasProvided) {
+    const resolvedDeviceUserId = numericDeviceUserId || updates.deviceUserId || employee?.employeeId;
+    if (!resolvedDeviceUserId) return errorResponse(res, 400, 'Provide an employee code or numeric device user ID.');
+    updates.deviceUserId = resolvedDeviceUserId;
   }
   if (updates.cardNumber === '') updates.cardNumber = undefined;
   try {

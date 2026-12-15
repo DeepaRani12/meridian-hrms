@@ -16,4 +16,7 @@ const schema = new mongoose.Schema({
   checkOutCredential: { type: mongoose.Schema.Types.ObjectId, ref: 'DeviceCredential' },
 }, { timestamps: true });
 schema.index({ employee: 1, date: 1 }, { unique: true });
+schema.index({ date: 1 });
+schema.index({ 'checkInLocation.workLocation': 1, date: 1 });
+schema.index({ 'checkOutLocation.workLocation': 1, date: 1 });
 export default mongoose.model('Attendance', schema);

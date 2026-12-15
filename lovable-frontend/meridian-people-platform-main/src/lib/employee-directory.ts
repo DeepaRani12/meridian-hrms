@@ -26,15 +26,20 @@ export function filterDirectoryEmployees(
   employees: DirectoryEmployee[],
   search: string,
   department: string,
+  location = "",
 ): DirectoryEmployee[] {
   const query = search.trim().toLocaleLowerCase();
   return employees.filter((employee) => {
     const matchesDepartment = department === "All departments" || employee.department === department;
+    const employeeLocation = typeof employee.primaryWorkLocation === "string"
+      ? employee.primaryWorkLocation
+      : employee.primaryWorkLocation?._id || "";
+    const matchesLocation = !location || employeeLocation === location;
     const haystack = [employee.name, employee.email, employee.employeeId, employee.department, employee.designation]
       .filter(Boolean)
       .join(" ")
       .toLocaleLowerCase();
-    return matchesDepartment && (!query || haystack.includes(query));
+    return matchesDepartment && matchesLocation && (!query || haystack.includes(query));
   });
 }
 

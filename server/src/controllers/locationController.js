@@ -3,6 +3,7 @@ import AttendancePolicy from '../models/AttendancePolicy.js';
 import WorkLocation from '../models/WorkLocation.js';
 import WorkAssignment from '../models/WorkAssignment.js';
 import User from '../models/User.js';
+import AttendanceMachine from '../models/AttendanceMachine.js';
 import { recordAudit } from '../services/auditService.js';
 import { getAttendancePolicyStatus } from '../services/attendancePolicy.js';
 import { config } from '../config.js';
@@ -74,8 +75,23 @@ export async function updateLocation(req, res) {
 }
 
 export async function deactivateLocation(req, res) {
-  const item = await WorkLocation.findByIdAndUpdate(req.params.locationId, { isActive: false }, { new: true });
+  const item = await WorkLocation.findById(req.params.locationId);
   if (!item) return res.status(404).json({ message: 'Work location not found' });
+  if (item.isActive) {
+    const [activeMachines, activeEmployees] = await Promise.all([
+      AttendanceMachine.countDocuments({ workLocation: item.id, isActive: true }),
+      User.countDocuments({ primaryWorkLocation: item.id, isActive: true, role: { $in: ['hr', 'employee'] } }),
+    ]);
+    if (activeMachines || activeEmployees) {
+      return res.status(409).json({
+        message: `Cannot deactivate this location while ${activeMachines} active machine(s) and ${activeEmployees} active employee(s) still use it.`,
+        activeMachines,
+        activeEmployees,
+      });
+    }
+    item.isActive = false;
+    await item.save();
+  }
   if (item.type === 'office' && !await WorkLocation.exists({ _id: { $ne: item._id }, type: 'office', isActive: true })) {
     await AttendancePolicy.updateOne({ key: 'company' }, { $set: { isConfigured: false } });
   }

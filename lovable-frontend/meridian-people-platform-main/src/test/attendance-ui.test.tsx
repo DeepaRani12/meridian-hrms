@@ -13,6 +13,8 @@ beforeEach(() => {
   fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = new URL(String(input));
     if (url.pathname.endsWith("/attendance/policy")) return json({ policy: { isConfigured: true, timeZone: "Asia/Kolkata" } });
+    if (url.pathname.endsWith("/locations")) return json({ items: [{ _id: "loc-1", name: "HQ", isActive: true }] });
+    if (url.pathname.endsWith("/attendance-machines")) return json({ items: [{ _id: "machine-1", name: "Front desk", serialNumber: "SERIAL-1", isActive: true }] });
     if (url.pathname.endsWith("/employees")) return json({ items: [employee], total: 1, page: 1, pages: 1 });
     if (url.pathname.endsWith("/attendance/manual")) return json({ item: record }, 201);
     if (url.pathname.endsWith("/attendance/me")) return json({ items: [record] });
@@ -87,11 +89,14 @@ describe("attendance views", () => {
 
   it("renders the loading state before management attendance resolves", async () => {
     let resolveAttendance: ((response: Response) => void) | undefined;
-    fetchMock.mockImplementation((input: RequestInfo | URL) => new URL(String(input)).pathname.endsWith("/employees")
-      ? Promise.resolve(json({ items: [employee], total: 1, page: 1, pages: 1 }))
-      : new URL(String(input)).pathname.endsWith("/attendance/policy")
-        ? Promise.resolve(json({ policy: { isConfigured: true, timeZone: "Asia/Kolkata" } }))
-        : new Promise<Response>((resolve) => { resolveAttendance = resolve; }));
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith("/employees")) return Promise.resolve(json({ items: [employee], total: 1, page: 1, pages: 1 }));
+      if (path.endsWith("/attendance/policy")) return Promise.resolve(json({ policy: { isConfigured: true, timeZone: "Asia/Kolkata" } }));
+      if (path.endsWith("/locations")) return Promise.resolve(json({ items: [] }));
+      if (path.endsWith("/attendance-machines")) return Promise.resolve(json({ items: [] }));
+      return new Promise<Response>((resolve) => { resolveAttendance = resolve; });
+    });
     render(<AttendanceManagement role="admin" />);
     expect(screen.getByRole("status")).toHaveTextContent("Loading attendance");
     resolveAttendance?.(json({ items: [record] }));
@@ -111,6 +116,35 @@ describe("attendance views", () => {
     fireEvent.change(screen.getByLabelText("From date"), { target: { value: "2026-11-01" } });
     fireEvent.change(screen.getByLabelText("Status"), { target: { value: "absent" } });
     await waitFor(() => expect(fetchMock.mock.calls.some(([input]) => String(input).includes("from=2026-11-01") && String(input).includes("status=absent"))).toBe(true));
+  });
+
+  it("filters monthly attendance by source, machine and location, and shows raw machine punches and flags", async () => {
+    const rawAttendance = {
+      ...record,
+      source: "machine",
+      otherLocation: true,
+      flags: { late: true, early: false, missingCheckIn: false, missingCheckOut: false },
+      rawPunches: [{ _id: "punch-1", serialNumber: "SERIAL-1", deviceUserId: "1001", deviceTime: "2026-11-26T03:30:00.000Z", verifyType: "face", rawLine: "1001\t2026-11-26 09:00:00\tface" }],
+    };
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith("/attendance/policy")) return json({ policy: { isConfigured: true, timeZone: "Asia/Kolkata" } });
+      if (path.endsWith("/locations")) return json({ items: [{ _id: "loc-1", name: "HQ", isActive: true }] });
+      if (path.endsWith("/attendance-machines")) return json({ items: [{ _id: "machine-1", name: "Front desk", serialNumber: "SERIAL-1", isActive: true }] });
+      if (path.endsWith("/employees")) return json({ items: [employee], total: 1, page: 1, pages: 1 });
+      return json({ items: [rawAttendance] });
+    });
+    render(<AttendanceManagement role="admin" />);
+    expect(await screen.findByText("machine")).toBeInTheDocument();
+    expect(screen.getByText("Other location ·", { exact: false })).toBeInTheDocument();
+    expect(screen.getByText("Late")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("1 raw punch"));
+    expect(await screen.findByText(/1001\s+2026-11-26 09:00:00\s+face/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Attendance month"), { target: { value: "2026-11" } });
+    fireEvent.change(screen.getByLabelText("Filter source"), { target: { value: "machine" } });
+    fireEvent.change(screen.getByLabelText("Filter attendance by location"), { target: { value: "loc-1" } });
+    fireEvent.change(screen.getByLabelText("Filter attendance by machine"), { target: { value: "machine-1" } });
+    await waitFor(() => expect(fetchMock.mock.calls.some(([input]) => String(input).includes("source=machine") && String(input).includes("location=loc-1") && String(input).includes("machine=machine-1"))).toBe(true));
   });
 
   it("warns when the management endpoint returns its 500-record cap", async () => {

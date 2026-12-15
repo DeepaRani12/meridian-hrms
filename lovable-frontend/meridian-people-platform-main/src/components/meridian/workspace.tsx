@@ -18,7 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MeridianMark } from "@/components/meridian/brand";
 import { useAuth } from "@/lib/auth-context";
-import { ApiError, employeeApi, notificationApi, type ApiUser, type EmployeeInput } from "@/lib/api";
+import { ApiError, employeeApi, locationApi, notificationApi, type ApiUser, type EmployeeCodeMigrationPreview, type EmployeeInput } from "@/lib/api";
 import { canManageEmployee, filterDirectoryEmployees, mapBackendEmployee, toDateInputValue, type DirectoryEmployee } from "@/lib/employee-directory";
 import { AttendanceCorrections, AttendanceManagement, EmployeeAttendanceHistory } from "@/components/meridian/attendance";
 import { EmployeePortal } from "@/components/meridian/employee-portal";
@@ -32,6 +32,7 @@ import { PayrollManagement } from "@/components/meridian/payroll-management";
 import { ShiftManagement } from "@/components/meridian/shift-management";
 import { NotificationCenter } from "@/components/meridian/notification-center";
 import { ReportsManagement } from "@/components/meridian/reports-management";
+import { Employee360Profile, EmployeeSetupReadinessPanel } from "@/components/meridian/employee-360";
 import { CompanySettings } from "@/components/meridian/company-settings";
 import { SecurityPrivacyPage } from "@/components/meridian/security-privacy";
 import {
@@ -172,6 +173,7 @@ function EmployeeDashboard({ employee, onPunch, clockedIn }: { employee: Meridia
 }
 
 type EmployeeFormValues = {
+  employeeId: string;
   name: string;
   email: string;
   phone: string;
@@ -182,7 +184,7 @@ type EmployeeFormValues = {
 };
 
 const EMPTY_EMPLOYEE_FORM: EmployeeFormValues = {
-  name: "", email: "", phone: "", department: "", designation: "", joiningDate: "", role: "employee",
+  employeeId: "", name: "", email: "", phone: "", department: "", designation: "", joiningDate: "", role: "employee",
 };
 const DIRECTORY_PAGE_SIZE = 5;
 const API_PAGE_SIZE = 100;
@@ -197,6 +199,9 @@ async function fetchAllDirectoryEmployees() {
 
 function employeeFormInput(values: EmployeeFormValues, employee?: DirectoryEmployee, actorRole?: WorkspaceRole): EmployeeInput {
   return {
+    ...(employee && actorRole === "admin" && values.employeeId.trim().toUpperCase() !== employee.employeeId
+      ? { employeeId: values.employeeId.trim().toUpperCase() }
+      : {}),
     name: values.name.trim(),
     email: values.email.trim(),
     ...(values.phone.trim() ? { phone: values.phone.trim() } : {}),
@@ -207,9 +212,11 @@ function employeeFormInput(values: EmployeeFormValues, employee?: DirectoryEmplo
   };
 }
 
-export function EmployeeDirectory({ role, query }: { role: WorkspaceRole; query: string }) {
+export function EmployeeDirectory({ role, query, onNavigate }: { role: WorkspaceRole; query: string; onNavigate: (page: string) => void }) {
   const [department, setDepartment] = useState("All departments");
   const [departmentOptions, setDepartmentOptions] = useState<string[]>([]);
+  const [locationFilter, setLocationFilter] = useState("");
+  const [workLocations, setWorkLocations] = useState<Array<{ _id: string; name: string }>>([]);
   const [page, setPage] = useState(1);
   const [rows, setRows] = useState<DirectoryEmployee[]>([]);
   const [filteredRows, setFilteredRows] = useState<DirectoryEmployee[]>([]);
@@ -227,9 +234,14 @@ export function EmployeeDirectory({ role, query }: { role: WorkspaceRole; query:
   const [deactivating, setDeactivating] = useState(false);
   const [temporaryPassword, setTemporaryPassword] = useState("");
   const [passwordEmployee, setPasswordEmployee] = useState("");
+  const [createdEmployeeCode, setCreatedEmployeeCode] = useState("");
+  const [migrationPreview, setMigrationPreview] = useState<EmployeeCodeMigrationPreview | null>(null);
+  const [migrationLoading, setMigrationLoading] = useState(false);
+  const [migrationError, setMigrationError] = useState("");
+  const [profileEmployeeId, setProfileEmployeeId] = useState("");
   const [stableQuery, setStableQuery] = useState(query.trim());
   const directoryCache = useRef<DirectoryEmployee[] | null>(null);
-  const filteredMode = department !== "All departments";
+  const filteredMode = department !== "All departments" || Boolean(locationFilter);
   const displayedRows = filteredMode ? filteredRows.slice((page - 1) * DIRECTORY_PAGE_SIZE, page * DIRECTORY_PAGE_SIZE) : rows;
   const shownCount = filteredMode ? filteredRows.length : total;
   const displayedPages = filteredMode ? Math.max(1, Math.ceil(filteredRows.length / DIRECTORY_PAGE_SIZE)) : Math.max(1, pages);
@@ -241,7 +253,7 @@ export function EmployeeDirectory({ role, query }: { role: WorkspaceRole; query:
 
   useEffect(() => {
     setPage(1);
-  }, [stableQuery, department]);
+  }, [stableQuery, department, locationFilter]);
 
   useEffect(() => {
     let active = true;
@@ -252,6 +264,11 @@ export function EmployeeDirectory({ role, query }: { role: WorkspaceRole; query:
 
     setLoading(true);
     setError("");
+    void locationApi.list().then(({ items }) => {
+      if (active) setWorkLocations(items);
+    }).catch((issue) => {
+      if (active) setError(issue instanceof ApiError ? issue.message : "Unable to load work locations.");
+    });
     const load = async () => {
       try {
         if (filteredMode) {
@@ -262,7 +279,7 @@ export function EmployeeDirectory({ role, query }: { role: WorkspaceRole; query:
             directoryCache.current = allEmployees;
             setDepartmentOptions([...new Set(allEmployees.map((item) => item.department?.trim()).filter((item): item is string => Boolean(item)))].sort());
           }
-          const matching = filterDirectoryEmployees(allEmployees, stableQuery, department);
+          const matching = filterDirectoryEmployees(allEmployees, stableQuery, department, locationFilter);
           if (!active) return;
           setFilteredRows(matching);
           setTotal(matching.length);
@@ -289,12 +306,25 @@ export function EmployeeDirectory({ role, query }: { role: WorkspaceRole; query:
     };
     void load();
     return () => { active = false; };
-  }, [role, page, stableQuery, department, filteredMode, refreshKey]);
+  }, [role, page, stableQuery, department, locationFilter, filteredMode, refreshKey]);
 
   const refreshDirectory = () => {
     directoryCache.current = null;
     setPage(1);
     setRefreshKey((current) => current + 1);
+  };
+
+  const previewEmployeeCodeMigration = async () => {
+    setMigrationLoading(true);
+    setMigrationError("");
+    try {
+      const preview = await employeeApi.previewIdMigration();
+      setMigrationPreview(preview);
+    } catch (issue) {
+      setMigrationError(issue instanceof ApiError ? issue.message : "Unable to load the employee code migration preview.");
+    } finally {
+      setMigrationLoading(false);
+    }
   };
 
   const openCreate = () => {
@@ -307,6 +337,7 @@ export function EmployeeDirectory({ role, query }: { role: WorkspaceRole; query:
   const openEdit = (employee: DirectoryEmployee) => {
     setEditing(employee);
     setForm({
+      employeeId: employee.employeeId ?? "",
       name: employee.name,
       email: employee.email,
       phone: employee.phone ?? "",
@@ -333,6 +364,7 @@ export function EmployeeDirectory({ role, query }: { role: WorkspaceRole; query:
         const created = await employeeApi.create(employeeFormInput(form, undefined, role));
         setFormOpen(false);
         setPasswordEmployee(created.user.name);
+        setCreatedEmployeeCode(created.user.employeeId || "");
         setTemporaryPassword(created.temporaryPassword);
         refreshDirectory();
       }
@@ -363,17 +395,26 @@ export function EmployeeDirectory({ role, query }: { role: WorkspaceRole; query:
     return <Panel><div className="p-8 text-center"><h2 className="font-bold">Employee directory unavailable</h2><p className="mt-2 text-sm text-muted-foreground">Your account does not have access to the employee directory.</p></div></Panel>;
   }
 
+  if (profileEmployeeId) return <Employee360Profile
+    employeeId={profileEmployeeId}
+    onNavigate={onNavigate}
+    onBack={() => setProfileEmployeeId("")}
+  />;
+
   return <>
+    <EmployeeSetupReadinessPanel onNavigate={onNavigate} />
     <Panel>
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border p-4"><div className="flex flex-wrap gap-2"><select aria-label="Filter by department" value={department} onChange={(event) => { setDepartment(event.target.value); setPage(1); }} className="meridian-input h-10 min-h-10 text-sm"><option>All departments</option>{departmentOptions.map((item) => <option key={item}>{item}</option>)}</select><Button variant="outline" size="sm" disabled title="Additional filters are not supported by the employee API"><Filter className="size-4" />More filters</Button></div>{canManageEmployee(role, "create") && <Button size="sm" onClick={openCreate}><Users className="size-4" />Add employee</Button>}</div>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border p-4"><div className="flex flex-wrap gap-2"><select aria-label="Filter by department" value={department} onChange={(event) => { setDepartment(event.target.value); setPage(1); }} className="meridian-input h-10 min-h-10 text-sm"><option>All departments</option>{departmentOptions.map((item) => <option key={item}>{item}</option>)}</select><select aria-label="Filter employees by location" value={locationFilter} onChange={(event) => { setLocationFilter(event.target.value); setPage(1); }} className="meridian-input h-10 min-h-10 text-sm"><option value="">All locations</option>{workLocations.map((item) => <option key={item._id} value={item._id}>{item.name}</option>)}</select><Button variant="outline" size="sm" disabled title="Additional filters are not supported by the employee API"><Filter className="size-4" />More filters</Button></div><div className="flex flex-wrap gap-2">{role === "admin" && <Button variant="outline" size="sm" onClick={() => void previewEmployeeCodeMigration()} disabled={migrationLoading}>{migrationLoading ? "Loading preview…" : "Preview code migration"}</Button>}{canManageEmployee(role, "create") && <Button size="sm" onClick={openCreate}><Users className="size-4" />Add employee</Button>}</div></div>
+      {migrationError && <p role="alert" className="border-b border-border bg-meridian-red/5 px-5 py-3 text-sm text-meridian-red">{migrationError}</p>}
+      {migrationPreview && <section aria-label="Employee code migration preview" className="space-y-3 border-b border-border bg-muted/20 p-5"><div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="font-bold">Read-only employee code migration preview</h3><p className="mt-1 text-sm text-muted-foreground">No codes are changed by this preview. Existing non-numeric codes are listed in joining order with proposed numeric codes and a rollback list. Obtain explicit approval before any migration is applied.</p></div><Button variant="outline" size="sm" onClick={() => setMigrationPreview(null)}>Close preview</Button></div>{migrationPreview.mappings.length === 0 ? <p className="text-sm text-muted-foreground">No employee codes need migration.</p> : <div className="overflow-x-auto"><table className="meridian-table min-w-[560px]"><thead><tr><th>EMPLOYEE</th><th>ROLE</th><th>OLD CODE</th><th>PREVIEW CODE</th><th>JOINING DATE</th></tr></thead><tbody>{migrationPreview.mappings.map((item) => <tr key={item.userId}><td>{item.name}</td><td>{item.role}</td><td>{item.oldCode || "No code"}</td><td className="font-semibold">{item.newCode}</td><td>{item.joiningDate ? item.joiningDate.slice(0, 10) : "Not provided"}</td></tr>)}</tbody></table></div>}<details><summary className="cursor-pointer text-sm font-semibold">Rollback list ({migrationPreview.rollback.length})</summary><div className="mt-2 overflow-x-auto"><table className="meridian-table min-w-[480px]"><thead><tr><th>EMPLOYEE</th><th>CODE TO REVERT</th><th>RESTORE CODE</th></tr></thead><tbody>{migrationPreview.rollback.map((item) => <tr key={item.userId}><td>{item.name}</td><td>{item.codeToRevert}</td><td>{item.restoreCode || "No code"}</td></tr>)}</tbody></table></div></details></section>}
       {error && <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-meridian-red/5 px-5 py-3"><p role="alert" className="text-sm text-meridian-red">{error}</p><Button variant="outline" size="sm" onClick={refreshDirectory}>Retry</Button></div>}
-      {loading ? <div role="status" className="p-10 text-center text-sm text-muted-foreground">Loading employees…</div> : error ? null : displayedRows.length === 0 ? <div className="p-10 text-center"><p className="font-bold">No employees found</p><p className="mt-2 text-sm text-muted-foreground">Try another search or department.</p></div> : <div className="overflow-x-auto"><table className="meridian-table min-w-[760px]"><thead><tr><th>EMPLOYEE</th><th>DEPARTMENT</th><th>DESIGNATION</th><th>ROLE</th><th>STATUS</th><th></th></tr></thead><tbody>{displayedRows.map((employee) => <tr key={employee._id}><td><div className="flex items-center gap-3"><span className="grid size-9 shrink-0 place-items-center rounded-full bg-meridian-blue-soft text-xs font-bold text-meridian-blue">{employee.initials || "?"}</span><div><p className="font-bold text-foreground">{employee.name}</p><p className="mt-1 text-xs text-muted-foreground">{employee.employeeId || "Employee ID unavailable"} · {employee.email}</p></div></div></td><td>{employee.department || "—"}</td><td>{employee.designation || "—"}</td><td><Badge tone="blue">{employee.role}</Badge></td><td><Badge tone={employee.isActive ? "success" : "neutral"}>{employee.isActive ? "Active" : "Inactive"}</Badge></td><td><div className="flex items-center justify-end gap-1">{canManageEmployee(role, "edit") && <Button size="icon" variant="ghost" aria-label={`Edit ${employee.name}`} title={employee.employeeId ? "Edit employee" : "Employee ID unavailable; editing is not supported"} disabled={!employee.employeeId} onClick={() => openEdit(employee)}><Pencil className="size-4" /></Button>}{canManageEmployee(role, "deactivate") && <Button size="icon" variant="ghost" aria-label={`Deactivate ${employee.name}`} title={employee.employeeId ? "Deactivate employee" : "Employee ID unavailable; deactivation is not supported"} disabled={!employee.employeeId || !employee.isActive} onClick={() => setDeactivateTarget(employee)}><UserRoundX className="size-4" /></Button>}</div></td></tr>)}</tbody></table></div>}
+      {loading ? <div role="status" className="p-10 text-center text-sm text-muted-foreground">Loading employees…</div> : error ? null : displayedRows.length === 0 ? <div className="p-10 text-center"><p className="font-bold">No employees found</p><p className="mt-2 text-sm text-muted-foreground">Try another search or department.</p></div> : <div className="overflow-x-auto"><table className="meridian-table min-w-[760px]"><thead><tr><th>EMPLOYEE</th><th>DEPARTMENT</th><th>DESIGNATION</th><th>ROLE</th><th>STATUS</th><th></th></tr></thead><tbody>{displayedRows.map((employee) => <tr key={employee._id}><td><div className="flex items-center gap-3"><span className="grid size-9 shrink-0 place-items-center rounded-full bg-meridian-blue-soft text-xs font-bold text-meridian-blue">{employee.initials || "?"}</span><div><p className="font-bold text-foreground">{employee.name}</p><p className="mt-1 text-xs text-muted-foreground">{employee.employeeId || "Employee code unavailable"} · {employee.email}</p></div></div></td><td>{employee.department || "—"}</td><td>{employee.designation || "—"}</td><td><Badge tone="blue">{employee.role}</Badge></td><td><Badge tone={employee.isActive ? "success" : "neutral"}>{employee.isActive ? "Active" : "Inactive"}</Badge></td><td><div className="flex items-center justify-end gap-1">{employee.role === "employee" && employee.employeeId && <Button size="sm" variant="outline" aria-label={`View 360 for ${employee.name}`} onClick={() => setProfileEmployeeId(employee.employeeId || "")}>View 360</Button>}{canManageEmployee(role, "edit") && <Button size="icon" variant="ghost" aria-label={`Edit ${employee.name}`} title={employee.employeeId ? "Edit employee" : "Employee code unavailable; editing is not supported"} disabled={!employee.employeeId} onClick={() => openEdit(employee)}><Pencil className="size-4" /></Button>}{canManageEmployee(role, "deactivate") && <Button size="icon" variant="ghost" aria-label={`Deactivate ${employee.name}`} title={employee.employeeId ? "Deactivate employee" : "Employee code unavailable; deactivation is not supported"} disabled={!employee.employeeId || !employee.isActive} onClick={() => setDeactivateTarget(employee)}><UserRoundX className="size-4" /></Button>}</div></td></tr>)}</tbody></table></div>}
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border px-5 py-4 text-xs text-muted-foreground"><span>Showing {shownCount === 0 ? 0 : (page - 1) * DIRECTORY_PAGE_SIZE + 1}–{Math.min(page * DIRECTORY_PAGE_SIZE, shownCount)} of {shownCount} employees</span><div className="flex items-center gap-2"><Button variant="outline" size="icon" aria-label="Previous page" disabled={page <= 1 || loading || Boolean(error)} onClick={() => setPage((current) => current - 1)}><ChevronLeft /></Button><span className="min-w-12 text-center">{page} / {displayedPages}</span><Button variant="outline" size="icon" aria-label="Next page" disabled={page >= displayedPages || loading || Boolean(error)} onClick={() => setPage((current) => current + 1)}><ChevronRight /></Button></div></div>
     </Panel>
 
-    {formOpen && <div className="fixed inset-0 z-50 grid place-items-center bg-meridian-deep/55 p-4" role="presentation"><section role="dialog" aria-modal="true" aria-labelledby="employee-form-title" className="w-full max-w-xl rounded-md border border-border bg-card p-6 shadow-xl"><div className="mb-5 flex items-start justify-between gap-3"><div><h2 id="employee-form-title" className="text-lg font-bold">{editing ? "Edit employee" : "Add employee"}</h2><p className="mt-1 text-sm text-muted-foreground">{editing ? "Blank optional fields are left unchanged." : "Employee creation requires department, designation and joining date."}</p></div><Button variant="ghost" size="icon" aria-label="Close form" onClick={() => setFormOpen(false)}><X /></Button></div><form onSubmit={submitForm} className="grid gap-4 sm:grid-cols-2"><label className="grid gap-2 text-sm font-bold">Full name<Input required minLength={2} value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label><label className="grid gap-2 text-sm font-bold">Email address<Input required type="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} /></label><label className="grid gap-2 text-sm font-bold">Phone<Input value={form.phone} onChange={(event) => setForm({ ...form, phone: event.target.value })} /></label><label className="grid gap-2 text-sm font-bold">Department<Input required={!editing} minLength={2} value={form.department} onChange={(event) => setForm({ ...form, department: event.target.value })} /></label><label className="grid gap-2 text-sm font-bold">Designation<Input required={!editing} minLength={2} value={form.designation} onChange={(event) => setForm({ ...form, designation: event.target.value })} /></label><label className="grid gap-2 text-sm font-bold">Joining date<Input required={!editing} type="date" value={form.joiningDate} onChange={(event) => setForm({ ...form, joiningDate: event.target.value })} /></label>{(!editing || (role === "admin" && editing.role !== "admin")) && <label className="grid gap-2 text-sm font-bold">Role<select value={form.role} onChange={(event) => setForm({ ...form, role: event.target.value as "hr" | "employee" })} className="meridian-input"><option value="employee">Employee</option><option value="hr">HR</option></select></label>}{formError && <p role="alert" className="sm:col-span-2 rounded-sm bg-meridian-red/10 p-3 text-sm text-meridian-red">{formError}</p>}<div className="flex justify-end gap-2 sm:col-span-2"><Button type="button" variant="outline" onClick={() => setFormOpen(false)}>Cancel</Button><Button type="submit" disabled={saving}>{saving ? "Saving…" : editing ? "Save changes" : "Create employee"}</Button></div></form></section></div>}
+    {formOpen && <div className="fixed inset-0 z-50 grid place-items-center bg-meridian-deep/55 p-4" role="presentation"><section role="dialog" aria-modal="true" aria-labelledby="employee-form-title" className="w-full max-w-xl rounded-md border border-border bg-card p-6 shadow-xl"><div className="mb-5 flex items-start justify-between gap-3"><div><h2 id="employee-form-title" className="text-lg font-bold">{editing ? "Edit employee" : "Add employee"}</h2><p className="mt-1 text-sm text-muted-foreground">{editing ? "Blank optional fields are left unchanged." : "Employee creation requires department, designation and joining date."}</p></div><Button variant="ghost" size="icon" aria-label="Close form" onClick={() => setFormOpen(false)}><X /></Button></div><form onSubmit={submitForm} className="grid gap-4 sm:grid-cols-2">{editing && role === "admin" && <div className="grid gap-2 text-sm font-bold sm:col-span-2"><label htmlFor="employee-code">Employee code</label><Input id="employee-code" required minLength={1} maxLength={9} pattern="[0-9]{1,9}" inputMode="numeric" value={form.employeeId} onChange={(event) => setForm({ ...form, employeeId: event.target.value.replace(/\D/g, "") })} /><span className="text-xs font-normal text-muted-foreground">1–9 digits only. Changing the code is audited; existing records remain linked to this employee.</span></div>}<label className="grid gap-2 text-sm font-bold">Full name<Input required minLength={2} value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label><label className="grid gap-2 text-sm font-bold">Email address<Input required type="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} /></label><label className="grid gap-2 text-sm font-bold">Phone<Input value={form.phone} onChange={(event) => setForm({ ...form, phone: event.target.value })} /></label><label className="grid gap-2 text-sm font-bold">Department<Input required={!editing} minLength={2} value={form.department} onChange={(event) => setForm({ ...form, department: event.target.value })} /></label><label className="grid gap-2 text-sm font-bold">Designation<Input required={!editing} minLength={2} value={form.designation} onChange={(event) => setForm({ ...form, designation: event.target.value })} /></label><label className="grid gap-2 text-sm font-bold">Joining date<Input required={!editing} type="date" value={form.joiningDate} onChange={(event) => setForm({ ...form, joiningDate: event.target.value })} /></label>{(!editing || (role === "admin" && editing.role !== "admin")) && <label className="grid gap-2 text-sm font-bold">Role<select value={form.role} onChange={(event) => setForm({ ...form, role: event.target.value as "hr" | "employee" })} className="meridian-input"><option value="employee">Employee</option><option value="hr">HR</option></select></label>}{formError && <p role="alert" className="sm:col-span-2 rounded-sm bg-meridian-red/10 p-3 text-sm text-meridian-red">{formError}</p>}<div className="flex justify-end gap-2 sm:col-span-2"><Button type="button" variant="outline" onClick={() => setFormOpen(false)}>Cancel</Button><Button type="submit" disabled={saving}>{saving ? "Saving…" : editing ? "Save changes" : "Create employee"}</Button></div></form></section></div>}
     {deactivateTarget && <div className="fixed inset-0 z-50 grid place-items-center bg-meridian-deep/55 p-4" role="presentation"><section role="alertdialog" aria-modal="true" aria-labelledby="deactivate-title" className="w-full max-w-md rounded-md border border-border bg-card p-6 shadow-xl"><h2 id="deactivate-title" className="text-lg font-bold">Deactivate employee?</h2><p className="mt-2 text-sm leading-6 text-muted-foreground">{deactivateTarget.name} will be marked inactive. This action does not delete the employee record.</p><div className="mt-6 flex justify-end gap-2"><Button variant="outline" disabled={deactivating} onClick={() => setDeactivateTarget(null)}>Cancel</Button><Button variant="destructive" disabled={deactivating} onClick={() => void confirmDeactivate()}>{deactivating ? "Deactivating…" : "Deactivate"}</Button></div></section></div>}
-    {temporaryPassword && <div className="fixed inset-0 z-50 grid place-items-center bg-meridian-deep/55 p-4" role="presentation"><section role="alertdialog" aria-modal="true" aria-labelledby="temporary-password-title" className="w-full max-w-md rounded-md border border-border bg-card p-6 shadow-xl"><h2 id="temporary-password-title" className="text-lg font-bold">Employee created</h2><p className="mt-2 text-sm text-muted-foreground">Share this temporary password with {passwordEmployee}. It will only be shown here once.</p><code className="mt-4 block select-all rounded-sm bg-muted p-4 text-center text-base font-bold">{temporaryPassword}</code><div className="mt-6 flex justify-end"><Button onClick={() => { setTemporaryPassword(""); setPasswordEmployee(""); }}>Done</Button></div></section></div>}
+    {temporaryPassword && <div className="fixed inset-0 z-50 grid place-items-center bg-meridian-deep/55 p-4" role="presentation"><section role="alertdialog" aria-modal="true" aria-labelledby="temporary-password-title" className="w-full max-w-md rounded-md border border-border bg-card p-6 shadow-xl"><h2 id="temporary-password-title" className="text-lg font-bold">Employee created</h2><p className="mt-2 text-sm text-muted-foreground">Share this employee code and temporary password with {passwordEmployee}. The password will only be shown here once.</p><p className="mt-4 text-sm">Employee code: <strong>{createdEmployeeCode || "Unavailable"}</strong></p><code className="mt-3 block select-all rounded-sm bg-muted p-4 text-center text-base font-bold">{temporaryPassword}</code><div className="mt-6 flex justify-end"><Button onClick={() => { setTemporaryPassword(""); setPasswordEmployee(""); setCreatedEmployeeCode(""); }}>Done</Button></div></section></div>}
   </>;
 }
 
@@ -454,13 +495,13 @@ export function WorkspaceApp({ role, user, page }: { role: WorkspaceRole; user: 
         {!pageAvailableToRole && <section role="status" className="rounded-md border border-border bg-card p-8"><h2 className="font-bold">{pageTitles[activePage]} is not available in your workspace</h2><p className="mt-2 text-sm text-muted-foreground">Choose a page from the navigation for your account role.</p></section>}
         {pageAvailableToRole && activePage === "overview" && role === "admin" ? <div className="space-y-5">{user.employeeId ? <section className="space-y-5 rounded-md border border-border bg-card p-5"><div><h2 className="font-bold">Your attendance</h2><p className="mt-1 text-sm text-muted-foreground">Punches are recorded only for your authenticated Admin account and its linked employee ID.</p></div><DeviceAttendanceAction onRecorded={() => setAttendanceRefresh((value) => value + 1)} /><EmployeeAttendanceHistory key={attendanceRefresh} /></section> : <p className="rounded-md border border-border bg-card p-5 text-sm text-muted-foreground">Personal attendance is unavailable because this Admin account has no linked employee profile.</p>}<ManagementOverview role="admin" /></div> : null}
         {activePage === "overview" && role === "hr" ? <div className="space-y-5"><section className="space-y-5 rounded-md border border-border bg-card p-5"><div><h2 className="font-bold">Your attendance</h2><p className="mt-1 text-sm text-muted-foreground">Punches are recorded only for your authenticated HR account. Register a device authenticator in My devices first.</p></div><DeviceAttendanceAction onRecorded={() => setAttendanceRefresh((value) => value + 1)} /><EmployeeAttendanceHistory key={attendanceRefresh} /></section><ManagementOverview role="hr" /><AttendanceManagement role="hr" query={search} /></div> : null}
-        {activePage === "employees" ? <><div className="mb-4 flex flex-wrap items-center justify-between gap-3"><p className="text-sm text-muted-foreground">A current directory across all company teams.</p><div className="relative w-full max-w-sm md:hidden"><Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" /><Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search name, email, ID or department" className="pl-10" /></div></div><EmployeeDirectory role={role} query={search} /></> : null}
+        {activePage === "employees" ? <><div className="mb-4 flex flex-wrap items-center justify-between gap-3"><p className="text-sm text-muted-foreground">A current directory across all company teams.</p><div className="relative w-full max-w-sm md:hidden"><Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" /><Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search name, email, ID or department" className="pl-10" /></div></div><EmployeeDirectory role={role} query={search} onNavigate={(targetPage) => void navigate({ to: "/workspace/$role/$page", params: { role, page: targetPage } })} /></> : null}
         {activePage === "devices" ? <DeviceManagement user={user} /> : null}
         {(role === "admin" || role === "hr") && activePage === "locations" ? <LocationManagement role={role} /> : null}
         {activePage === "permissions" && role === "admin" ? <UserManagement /> : null}
         {activePage === "security" ? <SecurityPrivacyPage role={role} /> : null}
         {(role === "admin" || role === "hr") && activePage === "profile" ? <AccountSettings user={user} /> : null}
-        {(role === "admin" || role === "hr") && activePage === "payroll" ? <PayrollManagement role={role} /> : null}
+        {(role === "admin" || role === "hr") && activePage === "payroll" ? <PayrollManagement role={role} onNavigate={(targetPage) => void navigate({ to: "/workspace/$role/$page", params: { role, page: targetPage } })} /> : null}
         {(role === "admin" || role === "hr") && activePage === "shifts" ? <ShiftManagement role={role} /> : null}
         {activePage === "fingerprint" ? (
           <Suspense fallback={<WorkspaceModuleLoading />}>

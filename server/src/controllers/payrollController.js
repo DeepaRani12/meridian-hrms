@@ -29,6 +29,7 @@ const settingsSchema = z.object({
   maxOvertimeHoursPerMonth: z.number().finite().min(0).max(744), halfDayDeductionFactor: z.number().finite().min(0).max(1), currency: z.string().trim().regex(/^[A-Z]{3}$/),
 });
 const structureSchema = z.object({ employeeId: z.string().trim().min(1), basic: z.number().finite().min(0).max(1_000_000_000), hra: z.number().finite().min(0).max(1_000_000_000), professionalTax: z.number().finite().min(0).max(1_000_000_000), overtimeRatePerHour: z.number().finite().min(0).max(1_000_000_000), allowances: z.array(component).max(50).default([]), deductions: z.array(component).max(50).default([]), effectiveFrom: z.string().date() });
+const structureEndDateSchema = z.object({ effectiveTo: z.string().date() });
 const monthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
 const reasonSchema = z.string().trim().min(5).max(1000);
 const safeSnapshot = (payroll) => ({ salarySnapshot: payroll.salarySnapshot, attendanceSummary: payroll.attendanceSummary, earnings: payroll.earnings, deductions: payroll.deductions, overtimeHours: payroll.overtimeHours, overtimePay: payroll.overtimePay, gross: payroll.gross, totalDeductions: payroll.totalDeductions, net: payroll.net, adjustments: payroll.adjustments, status: payroll.status });
@@ -52,8 +53,85 @@ export async function myStructures(req, res) { const items = await SalaryStructu
 export async function createStructure(req, res) {
   const parsed = structureSchema.safeParse(req.body); if (!parsed.success) return res.status(400).json({ message: 'Provide a valid salary structure, including explicit professional tax and overtime rate values' });
   const user = await User.findOne({ employeeId: parsed.data.employeeId, role: { $in: ['employee', 'hr'] }, isActive: true }).select('_id role'); if (!user) return res.status(404).json({ message: 'Active employee or HR account not found' });
-  const item = await SalaryStructure.create({ employee: user.id, ...parsed.data, effectiveFrom: new Date(`${parsed.data.effectiveFrom}T00:00:00.000Z`), createdBy: req.user.id });
+  const effectiveFrom = new Date(`${parsed.data.effectiveFrom}T00:00:00.000Z`);
+  const existing = await SalaryStructure.find({ employee: user.id, isActive: true }).select('_id effectiveFrom effectiveTo').lean();
+  const conflict = existing.find((item) => new Date(item.effectiveFrom) <= effectiveFrom && (!item.effectiveTo || new Date(item.effectiveTo) >= effectiveFrom)
+    || new Date(item.effectiveFrom) > effectiveFrom && (!item.effectiveTo || new Date(item.effectiveTo) >= new Date(item.effectiveFrom)));
+  if (conflict) return res.status(409).json({ message: 'An active salary structure overlaps this effective period. End-date the existing structure before saving the new one.', existingStructureId: String(conflict._id) });
+  const item = await SalaryStructure.create({ employee: user.id, ...parsed.data, effectiveFrom, createdBy: req.user.id });
   await recordAudit({ actor: req.user.id, subject: user.id, action: 'salary-structure.created', entityType: 'salary-structure', entityId: String(item.id), metadata: { effectiveFrom: parsed.data.effectiveFrom } }); res.status(201).json({ item });
+}
+
+export async function endStructure(req, res) {
+  const parsed = structureEndDateSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ message: 'Provide a valid end date for the salary structure' });
+  const item = await SalaryStructure.findById(req.params.structureId);
+  if (!item || !item.isActive) return res.status(404).json({ message: 'Active salary structure not found' });
+  const effectiveTo = new Date(`${parsed.data.effectiveTo}T23:59:59.999Z`);
+  if (effectiveTo < item.effectiveFrom) return res.status(400).json({ message: 'The end date must be on or after the salary structure start date' });
+  const others = await SalaryStructure.find({ employee: item.employee, isActive: true, _id: { $ne: item._id } }).select('effectiveFrom effectiveTo').lean();
+  const overlap = others.some((other) => {
+    const otherFrom = new Date(other.effectiveFrom);
+    const otherTo = other.effectiveTo ? new Date(other.effectiveTo) : null;
+    return otherFrom <= effectiveTo && (!otherTo || otherTo >= item.effectiveFrom);
+  });
+  if (overlap) return res.status(409).json({ message: 'This end date would overlap another active salary structure. Choose a date before the next structure starts.' });
+  item.effectiveTo = effectiveTo;
+  await item.save();
+  await recordAudit({ actor: req.user.id, subject: item.employee, action: 'salary-structure.end-dated', entityType: 'salary-structure', entityId: String(item.id), metadata: { effectiveTo: parsed.data.effectiveTo } });
+  return res.json({ item });
+}
+
+export async function payrollPrecheck(req, res) {
+  const parsed = monthSchema.safeParse(req.query.month);
+  if (!parsed.success) return res.status(400).json({ message: 'Provide a valid payroll month' });
+  const [year, monthNumber] = parsed.data.split('-').map(Number);
+  const periodStart = `${parsed.data}-01`;
+  const periodEnd = `${parsed.data}-${String(new Date(Date.UTC(year, monthNumber, 0)).getUTCDate()).padStart(2, '0')}`;
+  const users = await User.find({
+    role: { $in: payrollRolesForGenerator(req.user.role) },
+    isActive: true,
+    employeeId: { $type: 'string', $ne: '' },
+  }).select('name employeeId role department joiningDate primaryWorkLocation').sort({ name: 1 }).limit(2000).lean();
+  const ids = users.map((user) => user._id);
+  const structures = ids.length ? await SalaryStructure.find({ employee: { $in: ids }, isActive: true }).select('employee effectiveFrom effectiveTo').lean() : [];
+  const byEmployee = new Map();
+  for (const structure of structures) {
+    const key = String(structure.employee);
+    byEmployee.set(key, [...(byEmployee.get(key) || []), structure]);
+  }
+  const items = [];
+  for (let offset = 0; offset < users.length; offset += 25) {
+    const chunk = users.slice(offset, offset + 25);
+    const checked = await Promise.all(chunk.map(async (user) => {
+      const employeeStructures = byEmployee.get(String(user._id)) || [];
+      const blockers = [];
+      const effectiveThisMonth = employeeStructures.filter((structure) => {
+        const from = new Date(structure.effectiveFrom);
+        const to = structure.effectiveTo ? new Date(structure.effectiveTo) : null;
+        return from <= new Date(`${periodEnd}T23:59:59.999Z`) && (!to || to >= new Date(`${periodStart}T00:00:00.000Z`));
+      });
+      if (!effectiveThisMonth.length) blockers.push({ code: 'missing_structure', message: 'No active salary structure covers this payroll month.', fixPage: 'payroll' });
+      const overlaps = effectiveThisMonth.some((left, index) => effectiveThisMonth.slice(index + 1).some((right) => {
+        const start = Math.max(new Date(left.effectiveFrom).valueOf(), new Date(right.effectiveFrom).valueOf());
+        const leftEnd = left.effectiveTo ? new Date(left.effectiveTo).valueOf() : Number.POSITIVE_INFINITY;
+        const rightEnd = right.effectiveTo ? new Date(right.effectiveTo).valueOf() : Number.POSITIVE_INFINITY;
+        const end = Math.min(leftEnd, rightEnd);
+        return start <= end && end >= new Date(`${periodStart}T00:00:00.000Z`).valueOf() && start <= new Date(`${periodEnd}T23:59:59.999Z`).valueOf();
+      }));
+      if (overlaps) blockers.push({ code: 'overlapping_structures', message: 'Multiple active salary structures overlap during this payroll month.', fixPage: 'payroll' });
+      try {
+        await buildLeaveDateBreakdown(user, periodStart, periodEnd, 'full');
+      } catch (error) {
+        if (!(error instanceof Error) || !error.message.includes('active holiday calendar')) throw error;
+        blockers.push({ code: 'missing_holiday_calendar', message: 'No active holiday calendar applies to this employee.', fixPage: 'leave' });
+      }
+      return { employee: { _id: String(user._id), name: user.name, employeeId: user.employeeId, role: user.role, department: user.department || '' }, blockers };
+    }));
+    items.push(...checked);
+  }
+  const counts = items.flatMap((item) => item.blockers).reduce((result, blocker) => ({ ...result, [blocker.code]: (result[blocker.code] || 0) + 1 }), {});
+  return res.json({ month: parsed.data, employeeCount: items.length, blockedEmployeeCount: items.filter((item) => item.blockers.length).length, counts, items });
 }
 
 async function loadPolicies() {
@@ -69,7 +147,7 @@ async function loadPolicies() {
 async function calculateEmployee(employee, month, policies) {
   const { settings, attendancePolicy, leavePolicy } = policies;
   const [year, monthNumber] = month.split('-').map(Number); const lastDay = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate(); const periodEnd = `${month}-${String(lastDay).padStart(2, '0')}`; const periodStart = `${month}-01`;
-  const structure = await SalaryStructure.findOne({ employee: employee.id, isActive: true, effectiveFrom: { $lte: new Date(`${periodEnd}T23:59:59.999Z`) } }).sort({ effectiveFrom: -1 }).lean();
+  const structure = await SalaryStructure.findOne({ employee: employee.id, isActive: true, effectiveFrom: { $lte: new Date(`${periodEnd}T23:59:59.999Z`) }, $or: [{ effectiveTo: null }, { effectiveTo: { $gte: new Date(`${periodStart}T00:00:00.000Z`) } }] }).sort({ effectiveFrom: -1 }).lean();
   const problems = []; if (!structure) problems.push('No effective active salary structure'); else { if (!Number.isFinite(structure.professionalTax)) problems.push('Professional tax is missing'); if (!Number.isFinite(structure.overtimeRatePerHour)) problems.push('Overtime rate is missing'); }
   if (!settings || !attendancePolicy?.timeZone || !leavePolicy) return { problems };
   if (problems.length) return { problems };

@@ -15,6 +15,10 @@ export type AttendanceDisplayRecord = {
   checkInMethod: string;
   checkOutMethod: string;
   locationCheck: string;
+  source: string;
+  flags: string[];
+  otherLocation: boolean;
+  rawPunches: NonNullable<BackendAttendance['rawPunches']>;
 };
 
 function employeeFields(employee: AttendanceEmployeeReference) {
@@ -66,6 +70,15 @@ export function mapAttendance(record: BackendAttendance, timeZone = "Asia/Kolkat
     checkInMethod: record.checkInMethod ?? record.method,
     checkOutMethod: record.checkOut ? (record.checkOutMethod ?? record.method) : "—",
     locationCheck,
+    source: record.source || (record.checkInLocation?.source === 'attendance-machine' || record.checkOutLocation?.source === 'attendance-machine' ? 'machine' : record.method === 'device' ? 'phone' : record.method),
+    flags: [
+      ...(record.flags?.late ? ['Late'] : []),
+      ...(record.flags?.early ? ['Early departure'] : []),
+      ...(record.flags?.missingCheckIn ? ['Missing check-in'] : []),
+      ...(record.flags?.missingCheckOut ? ['Missing check-out'] : []),
+    ],
+    otherLocation: record.otherLocation || false,
+    rawPunches: record.rawPunches || [],
   };
 }
 

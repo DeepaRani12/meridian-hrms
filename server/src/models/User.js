@@ -11,6 +11,7 @@ const userSchema = new mongoose.Schema({
   department: String,
   designation: String,
   joiningDate: Date,
+  primaryWorkLocation: { type: mongoose.Schema.Types.ObjectId, ref: 'WorkLocation', default: null, index: true },
   role: { type: String, enum: ['admin', 'hr', 'employee'], default: 'employee' },
   isActive: { type: Boolean, default: true },
 }, { timestamps: true });

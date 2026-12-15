@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 const mocks = vi.hoisted(() => ({
   listLocations: vi.fn(),
@@ -7,11 +7,13 @@ const mocks = vi.hoisted(() => ({
   assignments: vi.fn(),
   employees: vi.fn(),
   create: vi.fn(),
+  setPrimaryLocation: vi.fn(),
+  setDepartmentPrimaryLocation: vi.fn(),
 }));
 
 vi.mock('@/lib/api', () => ({
   ApiError: class ApiError extends Error {},
-  employeeApi: { list: mocks.employees },
+  employeeApi: { list: mocks.employees, setPrimaryLocation: mocks.setPrimaryLocation, setDepartmentPrimaryLocation: mocks.setDepartmentPrimaryLocation },
   locationApi: {
     list: mocks.listLocations,
     policy: mocks.policy,
@@ -68,5 +70,25 @@ describe('admin work location setup', () => {
 
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Location capture works only on HTTPS or localhost.'));
     expect(getCurrentPosition).not.toHaveBeenCalled();
+  });
+
+  it('offers an explicit individual primary-location assignment for admins', async () => {
+    mocks.listLocations.mockResolvedValue({ items: [{ _id: 'loc-1', name: 'HQ', type: 'office', latitude: 28, longitude: 77, radiusMeters: 100, isActive: true }] });
+    mocks.policy.mockResolvedValue({ policy: { isConfigured: true, timeZone: 'Asia/Kolkata', attendanceMode: 'office_only', maxLocationAccuracyMeters: 100, gracePeriodMinutes: 10, standardDailyHours: 8 } });
+    mocks.assignments.mockResolvedValue({ items: [] });
+    mocks.employees.mockResolvedValue({ items: [{ _id: 'employee-1', employeeId: '1001', name: 'A Person', role: 'employee', isActive: true, department: 'Operations' }], pages: 1 });
+    mocks.setPrimaryLocation.mockResolvedValue({});
+    render(<LocationManagement role="admin" />);
+
+    await screen.findAllByText('HQ');
+    const section = screen.getByRole('heading', { name: 'Employee primary work locations' }).closest('section');
+    if (!section) throw new Error('Primary work location section was not rendered');
+    fireEvent.change(within(section).getByLabelText('Employee'), { target: { value: 'employee-1' } });
+    const [primaryLocationSelect] = within(section).getAllByLabelText('Primary location');
+    if (!primaryLocationSelect) throw new Error('Primary location select was not rendered');
+    fireEvent.change(primaryLocationSelect, { target: { value: 'loc-1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Set employee location' }));
+
+    await waitFor(() => expect(mocks.setPrimaryLocation).toHaveBeenCalledWith('employee-1', 'loc-1'));
   });
 });

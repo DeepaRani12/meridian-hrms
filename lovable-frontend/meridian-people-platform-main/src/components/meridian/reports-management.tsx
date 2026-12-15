@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { reportApi, type ApiUser, type AttendanceReportDay, type AttendanceReportRow } from '@/lib/api';
+import { locationApi, reportApi, type ApiUser, type AttendanceReportDay, type AttendanceReportRow, type AttendanceSource } from '@/lib/api';
 
 const today = new Date().toISOString().slice(0, 10);
 const monthStart = `${today.slice(0, 7)}-01`;
@@ -33,6 +33,9 @@ export function ReportsManagement({ role }: { role: Extract<ApiUser['role'], 'ad
   const [from, setFrom] = useState(monthStart);
   const [to, setTo] = useState(today);
   const [department, setDepartment] = useState('');
+  const [location, setLocation] = useState('');
+  const [source, setSource] = useState<'' | AttendanceSource>('');
+  const [locations, setLocations] = useState<Array<{ _id: string; name: string; isActive: boolean }>>([]);
   const [rows, setRows] = useState<AttendanceReportRow[]>([]);
   const [daily, setDaily] = useState<AttendanceReportDay[]>([]);
   const [employeeDaily, setEmployeeDaily] = useState<AttendanceReportDay[]>([]);
@@ -46,14 +49,14 @@ export function ReportsManagement({ role }: { role: Extract<ApiUser['role'], 'ad
     setBusy(true);
     setError('');
     try {
-      const result = await reportApi.attendance(from, to, department || undefined);
+      const result = await reportApi.attendance(from, to, department || undefined, undefined, { ...(source ? { source } : {}), ...(location ? { location } : {}) });
       setRows(result.rows);
       setDaily(result.daily);
       setDepartments(result.departments);
       const firstEmployee = result.rows[0]?.employeeId || '';
       setSelectedEmployee(firstEmployee);
       if (firstEmployee) {
-        const trend = await reportApi.attendance(from, to, department || undefined, firstEmployee);
+        const trend = await reportApi.attendance(from, to, department || undefined, firstEmployee, { ...(source ? { source } : {}), ...(location ? { location } : {}) });
         setEmployeeDaily(trend.employeeDaily[0]?.daily || []);
       } else {
         setEmployeeDaily([]);
@@ -63,9 +66,14 @@ export function ReportsManagement({ role }: { role: Extract<ApiUser['role'], 'ad
     } finally {
       setBusy(false);
     }
-  }, [from, to, department]);
+  }, [from, to, department, location, source]);
 
   useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    let active = true;
+    locationApi.list().then(({ items }) => { if (active) setLocations(items); }).catch((cause: unknown) => { if (active) setError(cause instanceof Error ? cause.message : 'Locations could not be loaded.'); });
+    return () => { active = false; };
+  }, []);
 
   async function selectEmployee(employeeId: string) {
     setSelectedEmployee(employeeId);
@@ -74,7 +82,7 @@ export function ReportsManagement({ role }: { role: Extract<ApiUser['role'], 'ad
       return;
     }
     try {
-      const result = await reportApi.attendance(from, to, department || undefined, employeeId);
+      const result = await reportApi.attendance(from, to, department || undefined, employeeId, { ...(source ? { source } : {}), ...(location ? { location } : {}) });
       setEmployeeDaily(result.employeeDaily[0]?.daily || []);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Employee trend could not be loaded.');
@@ -94,8 +102,8 @@ export function ReportsManagement({ role }: { role: Extract<ApiUser['role'], 'ad
   const selectedTrend = useMemo(() => groupTrend(employeeDaily, groupBy), [employeeDaily, groupBy]);
 
   function exportCsv() {
-    const heading = ['Employee', 'Employee ID', 'Role', 'Department', 'Present days', 'Absent days', 'Late arrivals', 'Leave days', 'Approved overtime hours', 'Attendance %', 'Scheduled days'];
-    const data = rows.map((row) => [row.name, row.employeeCode, row.role, row.department, row.present, row.absent, row.late, row.leave, row.overtimeHours, row.attendancePercent, row.scheduledDays]);
+    const heading = ['Employee', 'Employee ID', 'Role', 'Department', 'Present days', 'Absent days', 'Late arrivals', 'Leave days', 'Approved overtime hours', 'Attendance %', 'Scheduled days', 'Other-location machine punches'];
+    const data = rows.map((row) => [row.name, row.employeeCode, row.role, row.department, row.present, row.absent, row.late, row.leave, row.overtimeHours, row.attendancePercent, row.scheduledDays, row.otherLocationPunches || 0]);
     const contents = [heading, ...data].map((line) => line.map(csv).join(',')).join('\r\n');
     const url = URL.createObjectURL(new Blob([contents], { type: 'text/csv;charset=utf-8' }));
     const anchor = document.createElement('a');
@@ -120,10 +128,12 @@ export function ReportsManagement({ role }: { role: Extract<ApiUser['role'], 'ad
 
   return <div className="space-y-5">
     {error && <p role="alert" className="rounded-sm bg-meridian-red/10 p-3 text-sm text-meridian-red">{error}<Button className="ml-2" size="sm" variant="outline" onClick={() => void load()}>Retry</Button></p>}
-    <section className="grid gap-3 rounded-md border border-border bg-card p-5 sm:grid-cols-2 lg:grid-cols-4">
+    <section className="grid gap-3 rounded-md border border-border bg-card p-5 sm:grid-cols-2 lg:grid-cols-6">
       <label className="grid gap-2 text-sm font-semibold">From<Input type="date" value={from} onChange={(event) => setFrom(event.target.value)} /></label>
       <label className="grid gap-2 text-sm font-semibold">To<Input type="date" value={to} onChange={(event) => setTo(event.target.value)} /></label>
       <label className="grid gap-2 text-sm font-semibold">Department<select className="meridian-input" value={department} onChange={(event) => setDepartment(event.target.value)}><option value="">All departments</option>{departments.map((item) => <option key={item}>{item}</option>)}</select></label>
+      <label className="grid gap-2 text-sm font-semibold">Location<select aria-label="Report location" className="meridian-input" value={location} onChange={(event) => setLocation(event.target.value)}><option value="">All locations</option>{locations.map((item) => <option key={item._id} value={item._id}>{item.name}{item.isActive ? '' : ' · inactive'}</option>)}</select></label>
+      <label className="grid gap-2 text-sm font-semibold">Source<select aria-label="Report source" className="meridian-input" value={source} onChange={(event) => setSource(event.target.value as '' | AttendanceSource)}><option value="">All sources</option><option value="machine">Machine</option><option value="face">Face</option><option value="phone">Phone</option><option value="manual">Manual</option></select></label>
       <div className="flex items-end gap-2"><Button disabled={busy || from > to} onClick={() => void load()}>{busy ? 'Loading…' : 'Run report'}</Button><Button variant="outline" disabled={!rows.length} onClick={exportCsv}>Export CSV</Button></div>
     </section>
     <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-6">
@@ -140,8 +150,8 @@ export function ReportsManagement({ role }: { role: Extract<ApiUser['role'], 'ad
       <div className="mt-5 grid gap-5 xl:grid-cols-2"><div><h3 className="mb-2 text-sm font-semibold">Company-wide</h3>{chart(trend, `${groupBy} company`)}</div><div><h3 className="mb-2 text-sm font-semibold">Selected employee</h3>{chart(selectedTrend, `${groupBy} employee`)}</div></div>
     </section>
     <section className="overflow-hidden rounded-md border border-border bg-card">
-      <header className="border-b border-border p-5"><h2 className="font-bold">{role === 'admin' ? 'People report' : 'Employee report'}</h2><p className="mt-1 text-sm text-muted-foreground">{role === 'hr' ? 'Only employee-role accounts are included.' : 'Includes all company accounts.'}</p></header>
-      <div className="overflow-x-auto"><table className="meridian-table min-w-[920px]"><thead><tr><th>PERSON</th><th>ROLE</th><th>DEPARTMENT</th><th>PRESENT</th><th>ABSENT</th><th>LATE</th><th>LEAVE</th><th>OT HOURS</th><th>ATTENDANCE</th></tr></thead><tbody>{rows.map((row) => <tr key={row.employeeId}><td>{row.name} · {row.employeeCode}</td><td className="capitalize">{row.role}</td><td>{row.department || '—'}</td><td>{row.present}</td><td>{row.absent}</td><td>{row.late}</td><td>{row.leave}</td><td>{row.overtimeHours.toFixed(1)}</td><td>{row.attendancePercent}%</td></tr>)}</tbody></table></div>
+      <header className="border-b border-border p-5"><h2 className="font-bold">{role === 'admin' ? 'People report' : 'Employee report'}</h2><p className="mt-1 text-sm text-muted-foreground">Accounts without employee profiles are excluded. Punches from another primary location are flagged.</p></header>
+      <div className="overflow-x-auto"><table className="meridian-table min-w-[1080px]"><thead><tr><th>PERSON</th><th>ROLE</th><th>DEPARTMENT</th><th>PRESENT</th><th>ABSENT</th><th>LATE</th><th>LEAVE</th><th>OT HOURS</th><th>ATTENDANCE</th><th>OTHER-LOCATION PUNCHES</th></tr></thead><tbody>{rows.map((row) => <tr key={row.employeeId}><td>{row.name} · {row.employeeCode}</td><td className="capitalize">{row.role}</td><td>{row.department || '—'}</td><td>{row.present}</td><td>{row.absent}</td><td>{row.late}</td><td>{row.leave}</td><td>{row.overtimeHours.toFixed(1)}</td><td>{row.attendancePercent}%</td><td>{row.otherLocationPunches || 0}</td></tr>)}</tbody></table></div>
       {!busy && rows.length === 0 && <p className="p-8 text-center text-sm text-muted-foreground">No people match the selected range and filters.</p>}
     </section>
   </div>;

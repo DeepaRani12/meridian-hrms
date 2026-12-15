@@ -145,9 +145,15 @@ export async function listMachinePunches(req, res) {
 export async function listPunchReview(req, res) {
   const limit = pageLimit(req.query.limit);
   if (!limit) return res.status(400).json({ message: 'Limit must be between 1 and 100.' });
-  const items = await RawPunchEvent.find({ status: { $in: ['unmapped', 'rejected', 'error'] }, dismissedAt: null })
+  const filter = { status: { $in: ['unmapped', 'rejected', 'error'] }, dismissedAt: null };
+  if (req.query.location) {
+    if (!objectIdPattern.test(String(req.query.location))) return res.status(400).json({ message: 'Location filter must be a valid location ID.' });
+    const machineIds = await AttendanceMachine.find({ workLocation: req.query.location }).distinct('_id');
+    filter.machine = { $in: machineIds };
+  }
+  const items = await RawPunchEvent.find(filter)
     .sort({ serverTime: 1 }).limit(limit).select('-rawLine')
-    .populate('machine', 'name serialNumber').lean();
+    .populate({ path: 'machine', select: 'name serialNumber workLocation', populate: { path: 'workLocation', select: 'name' } }).lean();
   return res.json({ items });
 }
 

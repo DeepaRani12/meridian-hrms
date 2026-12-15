@@ -63,7 +63,7 @@ export function LocationManagement({ role }: { role: 'admin' | 'hr' }) {
   const admin = role === 'admin';
   const [locations, setLocations] = useState<LocationRow[]>([]);
   const [policy, setPolicy] = useState<AttendancePolicy | null>(null);
-  const [employees, setEmployees] = useState<Array<{ _id: string; employeeId?: string; name: string }>>([]);
+  const [employees, setEmployees] = useState<Array<{ _id: string; employeeId?: string; name: string; department?: string; primaryWorkLocation?: string | { _id: string; name: string } | null }>>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -76,6 +76,10 @@ export function LocationManagement({ role }: { role: 'admin' | 'hr' }) {
   const [policyForm, setPolicyForm] = useState({ timeZone: '', attendanceMode: '' as '' | 'office_only' | 'office_or_approved_outdoor', maxLocationAccuracyMeters: '', gracePeriodMinutes: '', standardDailyHours: '' });
   const [assignment, setAssignment] = useState({ employeeId: '', locationId: '', startsAt: '', endsAt: '', purpose: '' });
   const [assignments, setAssignments] = useState<unknown[]>([]);
+  const [primaryLocationEmployee, setPrimaryLocationEmployee] = useState('');
+  const [primaryLocationId, setPrimaryLocationId] = useState('');
+  const [bulkDepartment, setBulkDepartment] = useState('');
+  const [bulkLocationId, setBulkLocationId] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true); setError('');
@@ -86,7 +90,13 @@ export function LocationManagement({ role }: { role: 'admin' | 'hr' }) {
       {
         const first = await employeeApi.list({ page: 1, limit: 100 });
         const remaining = await Promise.all(Array.from({ length: Math.max(0, first.pages - 1) }, (_, index) => employeeApi.list({ page: index + 2, limit: 100 })));
-        setEmployees([first, ...remaining].flatMap((result) => result.items).filter((person) => person.role === 'employee' && person.isActive).map((person) => ({ _id: person._id, ...(person.employeeId ? { employeeId: person.employeeId } : {}), name: person.name })));
+        setEmployees([first, ...remaining].flatMap((result) => result.items).filter((person) => ['employee', 'hr'].includes(person.role) && person.isActive).map((person) => ({
+          _id: person._id,
+          ...(person.employeeId ? { employeeId: person.employeeId } : {}),
+          name: person.name,
+          ...(person.department !== undefined ? { department: person.department } : {}),
+          ...(person.primaryWorkLocation !== undefined ? { primaryWorkLocation: person.primaryWorkLocation } : {}),
+        })));
       }
     } catch (cause) { setError(errorMessage(cause)); }
     finally { setLoading(false); }
@@ -168,10 +178,36 @@ export function LocationManagement({ role }: { role: 'admin' | 'hr' }) {
   }
 
   async function deactivate(id: string) {
-    if (!window.confirm('Deactivate this location? New attendance will no longer be accepted there.')) return;
+    if (!window.confirm('Deactivate this location? Active employees and machines must be moved first. New attendance will no longer be accepted there.')) return;
     setBusy(true); setError('');
     try { await locationApi.deactivate(id); setNotice('Location deactivated.'); await load(); }
     catch (cause) { setError(errorMessage(cause)); }
+    finally { setBusy(false); }
+  }
+
+  async function savePrimaryLocation(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!primaryLocationEmployee || !primaryLocationId) return;
+    setBusy(true); setError(''); setNotice('');
+    try {
+      await employeeApi.setPrimaryLocation(primaryLocationEmployee, primaryLocationId);
+      setNotice('Employee primary work location updated.');
+      await load();
+    } catch (cause) { setError(errorMessage(cause)); }
+    finally { setBusy(false); }
+  }
+
+  async function saveDepartmentPrimaryLocation(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!bulkDepartment || !bulkLocationId) return;
+    const employeeCount = employees.filter((person) => person.department === bulkDepartment).length;
+    if (!window.confirm(`Set the primary work location for ${employeeCount} active ${bulkDepartment} employee(s)?`)) return;
+    setBusy(true); setError(''); setNotice('');
+    try {
+      const result = await employeeApi.setDepartmentPrimaryLocation(bulkDepartment, bulkLocationId);
+      setNotice(`Primary work location updated for ${result.modifiedCount} employee(s).`);
+      await load();
+    } catch (cause) { setError(errorMessage(cause)); }
     finally { setBusy(false); }
   }
 
@@ -210,6 +246,22 @@ export function LocationManagement({ role }: { role: 'admin' | 'hr' }) {
         </>}
       </form>}
     </section>
+
+    {admin && <section className="rounded-md border border-border bg-card">
+      <header className="border-b border-border px-5 py-4"><h2 className="font-bold">Employee primary work locations</h2><p className="mt-1 text-sm text-muted-foreground">Existing employees are not assigned automatically. Set a location for one employee or explicitly apply it to a department.</p></header>
+      {locations.filter((item) => item.isActive).length === 0 ? <p className="p-5 text-sm text-muted-foreground">Add an active work location before assigning employees.</p> : <>
+        <form onSubmit={(event) => void savePrimaryLocation(event)} className="grid gap-3 border-b border-border p-5 sm:grid-cols-3">
+          <label className="grid gap-2 text-sm font-bold">Employee<select required className="meridian-input" value={primaryLocationEmployee} onChange={(event) => setPrimaryLocationEmployee(event.target.value)}><option value="">Select employee</option>{employees.map((person) => <option key={person._id} value={person._id}>{person.name} · {person.employeeId || 'No code'} · {person.department || 'No department'}</option>)}</select></label>
+          <label className="grid gap-2 text-sm font-bold">Primary location<select required className="meridian-input" value={primaryLocationId} onChange={(event) => setPrimaryLocationId(event.target.value)}><option value="">Select active location</option>{locations.filter((item) => item.isActive).map((item) => <option key={item._id} value={item._id}>{item.name}</option>)}</select></label>
+          <div className="flex items-end"><Button disabled={busy || !employees.length}>Set employee location</Button></div>
+        </form>
+        <form onSubmit={(event) => void saveDepartmentPrimaryLocation(event)} className="grid gap-3 p-5 sm:grid-cols-3">
+          <label className="grid gap-2 text-sm font-bold">Department<select required className="meridian-input" value={bulkDepartment} onChange={(event) => setBulkDepartment(event.target.value)}><option value="">Select department</option>{[...new Set(employees.map((person) => person.department).filter((value): value is string => Boolean(value)))].sort().map((department) => <option key={department} value={department}>{department}</option>)}</select></label>
+          <label className="grid gap-2 text-sm font-bold">Primary location<select required className="meridian-input" value={bulkLocationId} onChange={(event) => setBulkLocationId(event.target.value)}><option value="">Select active location</option>{locations.filter((item) => item.isActive).map((item) => <option key={item._id} value={item._id}>{item.name}</option>)}</select></label>
+          <div className="flex items-end"><Button disabled={busy || !bulkDepartment}>Apply to department</Button></div>
+        </form>
+      </>}
+    </section>}
 
     {admin && <section className="rounded-md border border-border bg-card"><header className="border-b border-border px-5 py-4"><h2 className="font-bold">Attendance policy</h2><p className="mt-1 text-sm text-muted-foreground">Required before device-authenticated attendance is enabled. These are company choices, not prefilled assumptions.</p></header><form onSubmit={(event) => void savePolicy(event)} className="grid gap-4 p-5 sm:grid-cols-2 lg:grid-cols-3"><label className="grid gap-2 text-sm font-bold">Company timezone<Input required value={policyForm.timeZone} onChange={(event) => setPolicyForm({ ...policyForm, timeZone: event.target.value })} placeholder="e.g. Asia/Kolkata" /></label><label className="grid gap-2 text-sm font-bold">Allowed work mode<select className="meridian-input" required value={policyForm.attendanceMode} onChange={(event) => setPolicyForm({ ...policyForm, attendanceMode: event.target.value as typeof policyForm.attendanceMode })}><option value="">Select policy</option><option value="office_only">Office locations only</option><option value="office_or_approved_outdoor">Office or approved outdoor assignment</option></select></label><label className="grid gap-2 text-sm font-bold">Maximum GPS accuracy (m)<Input required type="number" min="10" max="1000" value={policyForm.maxLocationAccuracyMeters} onChange={(event) => setPolicyForm({ ...policyForm, maxLocationAccuracyMeters: event.target.value })} /></label><label className="grid gap-2 text-sm font-bold">Arrival grace period (minutes)<Input required type="number" min="0" max="240" value={policyForm.gracePeriodMinutes} onChange={(event) => setPolicyForm({ ...policyForm, gracePeriodMinutes: event.target.value })} /></label><label className="grid gap-2 text-sm font-bold">Standard daily hours<Input required type="number" min="1" max="24" step="0.25" value={policyForm.standardDailyHours} onChange={(event) => setPolicyForm({ ...policyForm, standardDailyHours: event.target.value })} /></label><div className="flex items-end"><Button disabled={busy}>{busy ? 'Saving…' : policy?.isConfigured ? 'Update policy' : 'Configure policy'}</Button></div></form></section>}
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { ApiError, attendanceApi, employeeApi, locationApi, type ApiUser, type AttendanceCorrection, type AttendanceMethod, type AttendanceStatus, type BackendAttendance, type BackendEmployee, type LeaveAttendanceEntry } from "@/lib/api";
+import { ApiError, attendanceApi, attendanceMachineApi, employeeApi, locationApi, type ApiUser, type AttendanceCorrection, type AttendanceMachineRecord, type AttendanceMethod, type AttendanceSource, type AttendanceStatus, type BackendAttendance, type BackendEmployee, type LeaveAttendanceEntry } from "@/lib/api";
 import { attendanceStatusLabel, attendanceStatusTone, localDateTimeToIso, mapAttendance, type AttendanceDisplayRecord } from "@/lib/attendance-data";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,7 +14,7 @@ function AttendanceBadge({ record }: { record: AttendanceDisplayRecord }) {
 }
 
 function AttendanceTable({ records }: { records: AttendanceDisplayRecord[] }) {
-  return <div className="overflow-x-auto"><table className="meridian-table min-w-[900px]"><thead><tr><th>EMPLOYEE</th><th>DEPARTMENT</th><th>DATE</th><th>CHECK IN</th><th>CHECK OUT</th><th>HOURS</th><th>STATUS</th><th>CHECK-IN METHOD</th><th>CHECK-OUT METHOD</th><th>LOCATION CHECK</th></tr></thead><tbody>{records.map((row) => <tr key={row.id}><td className="font-bold">{row.employeeName || "Employee"}{row.employeeId && <span className="ml-2 text-xs text-muted-foreground">{row.employeeId}</span>}</td><td>{row.department || "—"}</td><td>{row.date}</td><td>{row.checkIn}</td><td>{row.checkOut}</td><td>{row.workingHours}</td><td><AttendanceBadge record={row} /></td><td className="capitalize">{row.checkInMethod}</td><td className="capitalize">{row.checkOutMethod}</td><td>{row.locationCheck}</td></tr>)}</tbody></table></div>;
+  return <div className="overflow-x-auto"><table className="meridian-table min-w-[1180px]"><thead><tr><th>EMPLOYEE</th><th>DEPARTMENT</th><th>DATE</th><th>CHECK IN</th><th>CHECK OUT</th><th>HOURS</th><th>STATUS</th><th>SOURCE</th><th>FLAGS</th><th>LOCATION</th><th>ORIGINAL PUNCHES</th></tr></thead><tbody>{records.map((row) => <tr key={row.id}><td className="font-bold">{row.employeeName || "Employee"}{row.employeeId && <span className="ml-2 text-xs text-muted-foreground">{row.employeeId}</span>}</td><td>{row.department || "—"}</td><td>{row.date}</td><td>{row.checkIn}</td><td>{row.checkOut}</td><td>{row.workingHours}</td><td><AttendanceBadge record={row} /></td><td className="capitalize">{row.source}</td><td>{row.flags.length ? <span className="text-meridian-amber">{row.flags.join(', ')}</span> : '—'}</td><td>{row.otherLocation && <strong className="mr-1 text-meridian-amber">Other location · </strong>}{row.locationCheck}</td><td>{row.rawPunches.length ? <details><summary className="cursor-pointer font-semibold">{row.rawPunches.length} raw punch{row.rawPunches.length === 1 ? '' : 'es'}</summary><ul className="mt-2 grid gap-2">{row.rawPunches.map((punch) => <li key={punch._id} className="max-w-sm text-xs"><p>{punch.serialNumber} · device user {punch.deviceUserId} · {punch.deviceTime}</p><code className="mt-1 block whitespace-pre-wrap break-all">{punch.rawLine || `${punch.deviceTime} · ${punch.verifyType}`}</code></li>)}</ul></details> : '—'}</td></tr>)}</tbody></table></div>;
 }
 
 function ApprovedLeaveTable({ entries }: { entries: LeaveAttendanceEntry[] }) {
@@ -35,9 +35,16 @@ export function AttendanceManagement({ role, query = "" }: { role: Role; query?:
   const [retry, setRetry] = useState(0);
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
+  const [month, setMonth] = useState("");
   const [employeeMongoId, setEmployeeMongoId] = useState("");
   const [status, setStatus] = useState<"" | AttendanceStatus>("");
   const [method, setMethod] = useState<"" | AttendanceMethod>("");
+  const [source, setSource] = useState<"" | AttendanceSource>("");
+  const [location, setLocation] = useState("");
+  const [machine, setMachine] = useState("");
+  const [locations, setLocations] = useState<Array<{ _id: string; name: string; isActive: boolean }>>([]);
+  const [machines, setMachines] = useState<AttendanceMachineRecord[]>([]);
+  const [filterOptionsError, setFilterOptionsError] = useState("");
   const [selectedEmployeeId, setSelectedEmployeeId] = useState("");
   const [date, setDate] = useState("");
   const [checkIn, setCheckIn] = useState("");
@@ -53,7 +60,7 @@ export function AttendanceManagement({ role, query = "" }: { role: Role; query?:
     setLoading(true);
     setError("");
     try {
-      const response = await attendanceApi.list({ ...(from ? { from } : {}), ...(to ? { to } : {}), ...(employeeMongoId ? { employee: employeeMongoId } : {}), ...(status ? { status } : {}), ...(method ? { method } : {}) });
+      const response = await attendanceApi.list({ ...(from ? { from } : {}), ...(to ? { to } : {}), ...(employeeMongoId ? { employee: employeeMongoId } : {}), ...(status ? { status } : {}), ...(method ? { method } : {}), ...(source ? { source } : {}), ...(location ? { location } : {}), ...(machine ? { machine } : {}) });
       setRecords(response.items);
       setApprovedLeave(response.approvedLeave || []);
     } catch (cause) {
@@ -61,7 +68,7 @@ export function AttendanceManagement({ role, query = "" }: { role: Role; query?:
     } finally {
       setLoading(false);
     }
-  }, [employeeMongoId, from, method, status, to]);
+  }, [employeeMongoId, from, location, machine, method, source, status, to]);
 
   useEffect(() => { if (MANAGE_ROLES.includes(role)) void load(); }, [load, role, retry, refresh]);
 
@@ -75,6 +82,16 @@ export function AttendanceManagement({ role, query = "" }: { role: Role; query?:
       if (alive) setEmployeesError(responseMessage(cause));
     });
     return () => { alive = false; };
+  }, [role]);
+
+  useEffect(() => {
+    if (!MANAGE_ROLES.includes(role)) return;
+    Promise.all([locationApi.list(), attendanceMachineApi.list()])
+      .then(([locationResult, machineResult]) => {
+        setLocations(locationResult.items);
+        setMachines(machineResult.items);
+      })
+      .catch((cause: unknown) => setFilterOptionsError(responseMessage(cause)));
   }, [role]);
 
   const mapped = useMemo(() => records.map((record) => mapAttendance(record, timeZone ?? "Asia/Kolkata")), [records, timeZone]);
@@ -129,12 +146,17 @@ export function AttendanceManagement({ role, query = "" }: { role: Role; query?:
     <section className="rounded-md border border-border bg-card">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-4"><h2 className="text-base font-bold">Attendance management</h2><span className="text-xs text-muted-foreground">Showing at most 500 records. Narrow the date range for older records.</span></div>
       <div className="grid gap-3 border-b border-border p-5 sm:grid-cols-2 xl:grid-cols-5">
-        <label className="grid gap-2 text-xs font-bold">From date<Input aria-label="From date" type="date" value={from} onChange={(event) => setFrom(event.target.value)} /></label>
-        <label className="grid gap-2 text-xs font-bold">To date<Input aria-label="To date" type="date" value={to} onChange={(event) => setTo(event.target.value)} /></label>
+        <label className="grid gap-2 text-xs font-bold">Month<Input aria-label="Attendance month" type="month" value={month} onChange={(event) => { const selected = event.target.value; setMonth(selected); if (selected) { const lastDay = new Date(Number(selected.slice(0, 4)), Number(selected.slice(5, 7)), 0).getDate(); setFrom(`${selected}-01`); setTo(`${selected}-${String(lastDay).padStart(2, '0')}`); } }} /></label>
+        <label className="grid gap-2 text-xs font-bold">From date<Input aria-label="From date" type="date" value={from} onChange={(event) => { setMonth(''); setFrom(event.target.value); }} /></label>
+        <label className="grid gap-2 text-xs font-bold">To date<Input aria-label="To date" type="date" value={to} onChange={(event) => { setMonth(''); setTo(event.target.value); }} /></label>
         <label className="grid gap-2 text-xs font-bold">Employee<select aria-label="Filter employee" className="meridian-input" value={employeeMongoId} onChange={(event) => setEmployeeMongoId(event.target.value)}><option value="">All employees</option>{employees.map((employee) => <option key={employee._id} value={employee._id}>{employee.name} · {employee.employeeId ?? employee._id}</option>)}</select>{employeesError && <span className="font-normal text-meridian-red">Employee options: {employeesError}</span>}</label>
         <label className="grid gap-2 text-xs font-bold">Status<select aria-label="Filter status" className="meridian-input" value={status} onChange={(event) => setStatus(event.target.value as "" | AttendanceStatus)}><option value="">All statuses</option><option value="present">Present</option><option value="half-day">Half day</option><option value="absent">Absent</option></select></label>
+        <label className="grid gap-2 text-xs font-bold">Source<select aria-label="Filter source" className="meridian-input" value={source} onChange={(event) => setSource(event.target.value as "" | AttendanceSource)}><option value="">All sources</option><option value="machine">Machine</option><option value="face">Face</option><option value="phone">Phone</option><option value="manual">Manual</option></select></label>
+        <label className="grid gap-2 text-xs font-bold">Location<select aria-label="Filter attendance by location" className="meridian-input" value={location} onChange={(event) => setLocation(event.target.value)}><option value="">All locations</option>{locations.map((item) => <option key={item._id} value={item._id}>{item.name}{item.isActive ? '' : ' · inactive'}</option>)}</select></label>
+        <label className="grid gap-2 text-xs font-bold">Machine<select aria-label="Filter attendance by machine" className="meridian-input" value={machine} onChange={(event) => setMachine(event.target.value)}><option value="">All machines</option>{machines.map((item) => <option key={item._id} value={item._id}>{item.name} · {item.serialNumber}</option>)}</select></label>
         <label className="grid gap-2 text-xs font-bold">Method<select aria-label="Filter method" className="meridian-input" value={method} onChange={(event) => setMethod(event.target.value as "" | AttendanceMethod)}><option value="">All methods</option><option value="device">Device</option><option value="face">Face</option><option value="manual">Manual</option></select></label>
       </div>
+      {filterOptionsError && <p role="alert" className="border-b border-border px-5 py-3 text-xs text-meridian-red">Location and machine filters could not be loaded: {filterOptionsError}</p>}
       {error && <div className="m-5 rounded-sm bg-meridian-red/10 p-4 text-sm text-meridian-red" role="alert"><p>{error}</p><Button className="mt-3" size="sm" variant="outline" onClick={() => setRetry((value) => value + 1)}>Retry</Button></div>}
       {loading ? <div role="status" className="p-10 text-center text-sm text-muted-foreground">Loading attendance…</div> : error ? null : visible.length === 0 ? <div className="p-10 text-center text-sm text-muted-foreground">No attendance records match these filters.</div> : <><AttendanceTable records={visible} />{records.length >= 500 && <p className="border-t border-border px-5 py-3 text-xs text-meridian-amber">The API returned 500 records. Results may be capped; use a narrower date range.</p>}</>}
     </section>

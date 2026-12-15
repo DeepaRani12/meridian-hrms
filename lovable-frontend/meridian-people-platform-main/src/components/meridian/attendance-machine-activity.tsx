@@ -9,12 +9,24 @@ function verificationLabel(event: RawPunchEventRecord) {
   return `${event.verifyType}${event.lowConfidence ? " · lower confidence" : ""}`;
 }
 
-export function AttendanceMachineActivity({ machineId }: { machineId: string }) {
+export function AttendanceMachineActivity({
+  machineId,
+  role,
+  employees,
+  locations,
+}: {
+  machineId: string;
+  role: 'admin' | 'hr';
+  employees: Array<{ id: string; employeeId: string; name: string }>;
+  locations: Array<{ _id: string; name: string }>;
+}) {
   const [recentPunches, setRecentPunches] = useState<RawPunchEventRecord[]>([]);
   const [reviewPunches, setReviewPunches] = useState<RawPunchEventRecord[]>([]);
   const [loadingRecent, setLoadingRecent] = useState(true);
   const [loadingReview, setLoadingReview] = useState(true);
   const [eventBusy, setEventBusy] = useState("");
+  const [employeeByEvent, setEmployeeByEvent] = useState<Record<string, string>>({});
+  const [reviewLocation, setReviewLocation] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -37,13 +49,13 @@ export function AttendanceMachineActivity({ machineId }: { machineId: string }) 
   const loadReview = useCallback(async () => {
     setLoadingReview(true);
     try {
-      setReviewPunches((await attendanceMachineApi.review()).items);
+      setReviewPunches((await attendanceMachineApi.review(50, reviewLocation)).items);
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
       setLoadingReview(false);
     }
-  }, []);
+  }, [reviewLocation]);
 
   useEffect(() => {
     void loadPunches();
@@ -51,6 +63,32 @@ export function AttendanceMachineActivity({ machineId }: { machineId: string }) 
   useEffect(() => {
     void loadReview();
   }, [loadReview]);
+
+  async function mapAndRetry(event: RawPunchEventRecord) {
+    const employee = employees.find((item) => item.employeeId === employeeByEvent[event._id]);
+    const machine = typeof event.machine === 'string' ? null : event.machine;
+    if (!employee || !machine?._id) {
+      setError('Choose an employee and confirm the machine details before mapping this punch.');
+      return;
+    }
+    setEventBusy(event._id);
+    setError('');
+    setNotice('');
+    try {
+      await attendanceMachineApi.createMapping(machine._id, {
+        employeeId: employee.employeeId,
+        deviceUserId: event.deviceUserId,
+        attendanceMode: 'either',
+      });
+      const result = await attendanceMachineApi.retryPunch(event._id);
+      setNotice(result.status === 'processed' ? 'Employee mapped and punch processed successfully.' : `Employee mapped. Punch retry result: ${result.status}.`);
+      await Promise.all([loadPunches(), loadReview()]);
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setEventBusy('');
+    }
+  }
 
   async function reviewAction(eventId: string, action: "retry" | "dismiss") {
     setEventBusy(eventId);
@@ -68,6 +106,7 @@ export function AttendanceMachineActivity({ machineId }: { machineId: string }) 
         await attendanceMachineApi.dismissPunch(eventId);
         setNotice("Punch dismissed from review.");
       }
+
       await Promise.all([loadPunches(), loadReview()]);
     } catch (cause) {
       setError(errorMessage(cause));
@@ -140,12 +179,20 @@ export function AttendanceMachineActivity({ machineId }: { machineId: string }) 
         )}
       </section>
       <section className="space-y-3 rounded-sm border border-border p-4">
-        <div>
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
           <h3 className="font-semibold">Punch review</h3>
           <p className="mt-1 text-sm text-muted-foreground">
             Unmapped or inapplicable punches need an HR/Admin decision. Retry after correcting the
             mapping or dismiss to close review.
           </p>
+          </div>
+          <label className="grid gap-1 text-sm font-semibold">Filter by location
+            <select className="meridian-input min-w-48" value={reviewLocation} onChange={(event) => setReviewLocation(event.target.value)}>
+              <option value="">All locations</option>
+              {locations.map((location) => <option key={location._id} value={location._id}>{location.name}</option>)}
+            </select>
+          </label>
         </div>
         {loadingReview ? (
           <p role="status" className="text-sm text-muted-foreground">
@@ -160,6 +207,7 @@ export function AttendanceMachineActivity({ machineId }: { machineId: string }) 
                 <tr>
                   <th>DEVICE TIME</th>
                   <th>MACHINE</th>
+                  <th>LOCATION</th>
                   <th>DEVICE USER</th>
                   <th>VERIFICATION</th>
                   <th>REASON</th>
@@ -170,10 +218,16 @@ export function AttendanceMachineActivity({ machineId }: { machineId: string }) 
                 {reviewPunches.map((event) => {
                   const machineName =
                     typeof event.machine === "string" ? event.serialNumber : event.machine.name;
+                  const machineLocation = typeof event.machine === "string"
+                    ? "—"
+                    : typeof event.machine.workLocation === "string"
+                      ? "—"
+                      : event.machine.workLocation?.name || "—";
                   return (
                     <tr key={event._id}>
                       <td>{new Date(event.deviceTime).toLocaleString()}</td>
                       <td>{machineName}</td>
+                      <td>{machineLocation}</td>
                       <td>{event.deviceUserId}</td>
                       <td className="capitalize">
                         {verificationLabel(event)}
@@ -182,6 +236,30 @@ export function AttendanceMachineActivity({ machineId }: { machineId: string }) 
                       <td>{event.reason || "Review required."}</td>
                       <td>
                         <div className="flex gap-2">
+                          {role === 'admin' && event.status === 'unmapped' && (
+                            <div className="flex min-w-52 gap-2">
+                              <select
+                                aria-label={`Employee for punch ${event.deviceUserId}`}
+                                className="meridian-input"
+                                value={employeeByEvent[event._id] || ''}
+                                onChange={(change) => setEmployeeByEvent((current) => ({ ...current, [event._id]: change.target.value }))}
+                              >
+                                <option value="">Map to employee</option>
+                                {employees.map((employee) => (
+                                  <option key={employee.id} value={employee.employeeId}>{employee.name} · {employee.employeeId}</option>
+                                ))}
+                              </select>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={Boolean(eventBusy) || !employeeByEvent[event._id]}
+                                onClick={() => void mapAndRetry(event)}
+                              >
+                                {eventBusy === event._id ? "Working…" : "Map & retry"}
+                              </Button>
+                            </div>
+                          )}
                           <Button
                             type="button"
                             size="sm"

@@ -21,5 +21,7 @@ const schema = new mongoose.Schema({
 schema.index({ serialNumber: 1, deviceUserId: 1, deviceTime: 1 }, { unique: true });
 schema.index({ status: 1, dismissedAt: 1, serverTime: -1 });
 schema.index({ machine: 1, deviceTime: -1 });
+schema.index({ machine: 1, status: 1, dismissedAt: 1, serverTime: 1 });
+schema.index({ serialNumber: 1, serverTime: -1 });
 
 export default mongoose.model('RawPunchEvent', schema);
