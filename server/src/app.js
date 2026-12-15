@@ -52,6 +52,14 @@ const attendanceMachines = withAsyncErrors(attendanceMachineModule);
 const iclock = withAsyncErrors(iclockModule);
 const privacySettings = withAsyncErrors(privacySettingsModule);
 const app = express();
+
+console.log('BOOT iclock-debug v2', new Date().toISOString());
+app.use('/iclock', (req, res, next) => {
+  console.log('ICLOCK IN', req.method, req.originalUrl, 'ip=' + req.ip);
+  next();
+});
+
+
 app.use(helmet());
 // Keep local development origins explicit and exact. Production origins must be
 // configured through CLIENT_URL/CORS_ORIGINS; wildcard credentialed CORS is not used.
