@@ -73,7 +73,8 @@ export async function employees(req, res) {
   if (req.query.active === 'true') filter.isActive = true;
   if (req.query.active === 'false') filter.isActive = false;
   if (['hr', 'employee'].includes(req.query.role)) filter.role = req.query.role;
-  if (req.query.department) filter.department = String(req.query.department);
+  const departmentFilter = String(req.query.department || '').trim().slice(0, 100);
+  if (departmentFilter) filter.department = new RegExp(`^\\s*${escapeRegex(departmentFilter)}\\s*$`, 'i');
   if (req.query.location) {
     if (!/^[a-f\d]{24}$/i.test(String(req.query.location))) return res.status(400).json({ message: 'Location filter must be a valid location ID' });
     filter.primaryWorkLocation = String(req.query.location);
@@ -100,6 +101,14 @@ export async function employees(req, res) {
       faceMatchingAvailable: FACE_MATCHING_OPERATIONAL,
     };
   }), total, page, pages: Math.ceil(total / limit) });
+}
+
+// Distinct department names for the directory filter, so the browser does not need
+// to download every employee to build the list.
+export async function employeeDepartments(_req, res) {
+  const values = await User.distinct('department', { role: { $in: ['hr', 'employee'] } });
+  const items = [...new Set(values.filter((value) => typeof value === 'string').map((value) => value.trim()).filter(Boolean))].sort((left, right) => left.localeCompare(right));
+  return res.json({ items });
 }
 
 export async function employeeIdMigrationPreview(_req, res) {

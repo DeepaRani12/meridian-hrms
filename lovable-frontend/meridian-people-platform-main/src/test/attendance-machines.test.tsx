@@ -14,6 +14,9 @@ const mocks = vi.hoisted(() => ({
   retryPunch: vi.fn(),
   dismissPunch: vi.fn(),
   employees: vi.fn(),
+  machineUsers: vi.fn(),
+  commands: vi.fn(),
+  capture: vi.fn(),
 }));
 
 vi.mock('@/lib/api', () => ({
@@ -28,6 +31,9 @@ vi.mock('@/lib/api', () => ({
     review: mocks.review,
     retryPunch: mocks.retryPunch,
     dismissPunch: mocks.dismissPunch,
+    users: mocks.machineUsers,
+    commands: mocks.commands,
+    capture: mocks.capture,
   },
   employeeApi: { list: mocks.employees },
   locationApi: { list: mocks.listLocations, policy: mocks.policy },
@@ -62,6 +68,9 @@ function configureMachineData() {
   mocks.createMapping.mockResolvedValue({ item: {} });
   mocks.updateMapping.mockResolvedValue({ item: {} });
   mocks.employees.mockResolvedValue({ items: [{ _id: 'employee-1', employeeId: '1001', name: 'Aarav Sharma', role: 'employee', isActive: true }], pages: 1 });
+  mocks.machineUsers.mockResolvedValue({ items: [], counts: { pending: 0, linked: 0, ignored: 0 }, lastUserSyncAt: null, hasReceivedUsers: false, credentialEncryptionConfigured: true });
+  mocks.commands.mockResolvedValue({ items: [] });
+  mocks.capture.mockResolvedValue({ capture: { enabled: false, startedAt: null, expiresAt: null, requestCount: 0, maxRequests: 100, stoppedAt: null, stopReason: '' }, items: [] });
 }
 
 describe('attendance machine access', () => {

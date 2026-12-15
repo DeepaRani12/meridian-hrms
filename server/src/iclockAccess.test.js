@@ -18,6 +18,9 @@ const mocks = {
   retry: jest.fn(),
   dismiss: jest.fn(),
   audit: jest.fn(),
+  takeNextCommand: jest.fn(() => Promise.resolve(null)),
+  recordCommandReplies: jest.fn(() => Promise.resolve({ received: 0, updated: 0 })),
+  queueDeviceCommand: jest.fn(),
 };
 const testMachine = {
   _id: 'machine-1',
@@ -44,6 +47,19 @@ jest.unstable_mockModule('./services/zktecoPushService.js', () => ({
   dismissStoredPunch: mocks.dismiss,
 }));
 jest.unstable_mockModule('./services/auditService.js', () => ({ recordAudit: mocks.audit }));
+jest.unstable_mockModule('./services/deviceCommandService.js', () => ({
+  takeNextCommand: mocks.takeNextCommand,
+  recordCommandReplies: mocks.recordCommandReplies,
+  queueDeviceCommand: mocks.queueDeviceCommand,
+  expireStaleCommands: jest.fn(),
+  PendingCommandExistsError: class PendingCommandExistsError extends Error {},
+}));
+jest.unstable_mockModule('./services/iclockTrafficCapture.js', () => ({
+  iclockTrafficRecorder: (_req, _res, next) => next(),
+  effectiveCaptureState: jest.fn(),
+  CAPTURE_DURATION_MS: 1800000,
+  CAPTURE_MAX_REQUESTS: 100,
+}));
 
 const { default: app } = await import('./app.js');
 let server;
@@ -140,6 +156,9 @@ describe('attendance machine review route permissions', () => {
     expect(command.status).toBe(200);
     expect(await command.text()).toBe('OK');
     expect(mocks.storeAndProcess).toHaveBeenCalledTimes(1);
+    // Device payloads may only report results; they never queue commands.
+    expect(mocks.recordCommandReplies).toHaveBeenCalledWith(testMachine, Buffer.from('CMD=DELETE_USERS'));
+    expect(mocks.queueDeviceCommand).not.toHaveBeenCalled();
 
     const oversized = await fetch(`${origin}/iclock/cdata?SN=${testMachine.serialNumber}&table=ATTLOG`, {
       method: 'POST',

@@ -35,7 +35,8 @@ let fetchMock: ReturnType<typeof vi.fn>;
 function listPayload(url: URL) {
   const search = (url.searchParams.get("search") ?? "").toLowerCase();
   const location = url.searchParams.get("location");
-  const filtered = records.filter((item) => (!location || item.primaryWorkLocation === location) && (!search || `${item.name} ${item.email} ${item.employeeId} ${item.department}`.toLowerCase().includes(search)));
+  const department = (url.searchParams.get("department") ?? "").toLowerCase();
+  const filtered = records.filter((item) => (!location || item.primaryWorkLocation === location) && (!department || item.department.toLowerCase() === department) && (!search || `${item.name} ${item.email} ${item.employeeId} ${item.department}`.toLowerCase().includes(search)));
   const page = Number(url.searchParams.get("page") ?? 1);
   const limit = Number(url.searchParams.get("limit") ?? 20);
   return { items: filtered.slice((page - 1) * limit, page * limit), total: filtered.length, page, pages: Math.ceil(filtered.length / limit) };
@@ -58,6 +59,7 @@ beforeEach(() => {
         rollback: [{ userId: "u-old", name: "Old Code", restoreCode: "LEGACY-A", codeToRevert: "1001" }],
       });
     }
+    if (url.pathname.endsWith("/employees/departments")) return response({ items: [...new Set(records.map((item) => item.department))].sort() });
     if (url.pathname.endsWith("/locations")) return response({ items: [{ _id: HQ_LOCATION, name: "HQ", isActive: true }, { _id: SOUTH_LOCATION, name: "South", isActive: true }] });
     if (url.pathname.endsWith("/employees") && init.method === "POST") {
       const body = JSON.parse(String(init.body)) as Omit<TestEmployee, "_id" | "employeeId" | "isActive" | "faceEnrolled">;
@@ -100,7 +102,7 @@ describe("EmployeeDirectory", () => {
     expect(fetchMock.mock.calls.some(([input]) => new URL(String(input)).searchParams.get("page") === "2")).toBe(true);
   });
 
-  it("uses backend search and supports exact department filtering across the fetched directory", async () => {
+  it("uses backend search and sends department filtering to the server", async () => {
     const view = render(<EmployeeDirectory role="hr" query="" onNavigate={vi.fn()} />);
     expect(await screen.findByText("Aarav Sharma")).toBeInTheDocument();
     view.rerender(<EmployeeDirectory role="hr" query="Maya" onNavigate={vi.fn()} />);
@@ -109,9 +111,22 @@ describe("EmployeeDirectory", () => {
 
     view.rerender(<EmployeeDirectory role="hr" query="" onNavigate={vi.fn()} />);
     expect(await screen.findByText("Aarav Sharma")).toBeInTheDocument();
+    await screen.findByRole("option", { name: "Engineering" });
     fireEvent.change(screen.getByRole("combobox", { name: "Filter by department" }), { target: { value: "Engineering" } });
     expect(await screen.findByText("Dev Patel")).toBeInTheDocument();
-    expect(screen.queryByText("Maya Iyer")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText("Maya Iyer")).not.toBeInTheDocument());
+    expect(fetchMock.mock.calls.some(([input]) => new URL(String(input)).searchParams.get("department") === "Engineering")).toBe(true);
+  });
+
+  it("never downloads the whole directory to search or filter", async () => {
+    render(<EmployeeDirectory role="admin" query="" onNavigate={vi.fn()} />);
+    expect(await screen.findByText("Aarav Sharma")).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("combobox", { name: "Filter employees by location" }), { target: { value: SOUTH_LOCATION } });
+    expect(await screen.findByText("Maya Iyer")).toBeInTheDocument();
+    const listCalls = fetchMock.mock.calls.map(([input]) => new URL(String(input))).filter((url) => url.pathname.endsWith("/employees"));
+    expect(listCalls.every((url) => url.searchParams.get("limit") === "5")).toBe(true);
+    expect(listCalls.some((url) => url.searchParams.get("location") === SOUTH_LOCATION)).toBe(true);
+    expect(fetchMock.mock.calls.filter(([input]) => new URL(String(input)).pathname.endsWith("/employees/departments"))).toHaveLength(1);
   });
 
   it("filters the employee directory by primary work location", async () => {
@@ -138,6 +153,8 @@ describe("EmployeeDirectory", () => {
   it("creates an employee and displays the returned temporary password once", async () => {
     render(<EmployeeDirectory role="admin" query="" onNavigate={vi.fn()} />);
     expect(await screen.findByText("Aarav Sharma")).toBeInTheDocument();
+    const listReads = () => fetchMock.mock.calls.filter(([input, init]) => new URL(String(input)).pathname.endsWith("/employees") && (init as RequestInit).method !== "POST").length;
+    const readsBeforeCreate = listReads();
     fireEvent.click(screen.getByRole("button", { name: "Add employee" }));
     fireEvent.change(screen.getByLabelText("Full name"), { target: { value: "New Hire" } });
     fireEvent.change(screen.getByLabelText("Email address"), { target: { value: "new@example.com" } });
@@ -151,7 +168,7 @@ describe("EmployeeDirectory", () => {
     const createCall = fetchMock.mock.calls.find(([input, init]) => String(input).endsWith("/employees") && (init as RequestInit).method === "POST");
     expect(createCall).toBeDefined();
     expect(JSON.parse((createCall?.[1] as RequestInit).body as string)).toMatchObject({ name: "New Hire", email: "new@example.com", role: "employee" });
-    await waitFor(() => expect(fetchMock.mock.calls.filter(([input, init]) => new URL(String(input)).pathname.endsWith("/employees") && (init as RequestInit).method !== "POST").length).toBeGreaterThan(2));
+    await waitFor(() => expect(listReads()).toBeGreaterThan(readsBeforeCreate));
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     expect(screen.queryByText("generated-once")).not.toBeInTheDocument();
   });

@@ -3,6 +3,9 @@ import RawPunchEvent from '../models/RawPunchEvent.js';
 import { recordAudit } from '../services/auditService.js';
 import { dismissStoredPunch, retryStoredPunch, storeAndProcessPunch, storeRejectedPunch } from '../services/zktecoPushService.js';
 import { parseZkAttlog } from '../services/zktecoPushParser.js';
+import { parseZkUserUpload } from '../services/zktecoUserParser.js';
+import { upsertMachineUsers } from '../services/machineUserService.js';
+import { recordCommandReplies, takeNextCommand } from '../services/deviceCommandService.js';
 
 const serialPattern = /^[A-Za-z0-9._-]{1,80}$/;
 const objectIdPattern = /^[a-f\d]{24}$/i;
@@ -76,19 +79,53 @@ export async function handshake(req, res) {
 export async function getRequest(req, res) {
   const machine = await activeMachine(req, res);
   if (!machine) return;
+  const command = await takeNextCommand(machine);
+  if (command) return res.status(200).type('text/plain').send(command);
   return respondOk(res);
 }
 
 export async function deviceCommand(req, res) {
   const machine = await activeMachine(req, res);
   if (!machine) return;
+  if (req.method === 'POST' && Buffer.isBuffer(req.body) && req.body.length > 0) {
+    await recordCommandReplies(machine, req.body);
+  }
+  return respondOk(res);
+}
+
+const USER_TABLES = new Set(['OPERLOG', 'USERINFO']);
+
+async function receiveUserUpload(req, res, machine, table) {
+  let parsed;
+  try {
+    parsed = parseZkUserUpload(req.body);
+  } catch (error) {
+    logRejectedAttempt(req, machine.serialNumber, error instanceof Error ? error.message : 'invalid-user-payload');
+    return res.status(400).type('text/plain').send('Invalid user payload');
+  }
+  const stored = parsed.users.length ? await upsertMachineUsers({ machine, users: parsed.users }) : null;
+  console.log(JSON.stringify({
+    event: 'iclock.user_upload',
+    serialNumber: safeSerial(machine.serialNumber),
+    table,
+    users: parsed.counts.users,
+    templatesDiscarded: parsed.counts.templatesDiscarded,
+    ignored: parsed.counts.ignored,
+    invalid: parsed.counts.invalid,
+    created: stored?.created || 0,
+    updated: stored?.updated || 0,
+    credentialsStored: stored?.credentialsStored || 0,
+    credentialsRejected: stored?.credentialsRejected || 0,
+  }));
   return respondOk(res);
 }
 
 export async function receiveAttlog(req, res) {
   const machine = await activeMachine(req, res);
   if (!machine) return;
-  if (String(req.query.table || '').toUpperCase() !== 'ATTLOG') {
+  const table = String(req.query.table || '').toUpperCase();
+  if (USER_TABLES.has(table)) return receiveUserUpload(req, res, machine, table);
+  if (table !== 'ATTLOG') {
     logRejectedAttempt(req, machine.serialNumber, 'unsupported-table');
     return res.status(400).type('text/plain').send('Unsupported table');
   }

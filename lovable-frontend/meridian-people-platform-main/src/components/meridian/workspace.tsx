@@ -19,7 +19,7 @@ import { Input } from "@/components/ui/input";
 import { MeridianMark } from "@/components/meridian/brand";
 import { useAuth } from "@/lib/auth-context";
 import { ApiError, employeeApi, locationApi, notificationApi, type ApiUser, type EmployeeCodeMigrationPreview, type EmployeeInput } from "@/lib/api";
-import { canManageEmployee, filterDirectoryEmployees, mapBackendEmployee, toDateInputValue, type DirectoryEmployee } from "@/lib/employee-directory";
+import { canManageEmployee, mapBackendEmployee, toDateInputValue, type DirectoryEmployee } from "@/lib/employee-directory";
 import { AttendanceCorrections, AttendanceManagement, EmployeeAttendanceHistory } from "@/components/meridian/attendance";
 import { EmployeePortal } from "@/components/meridian/employee-portal";
 import { DeviceAttendanceAction, DeviceManagement } from "@/components/meridian/device-authentication";
@@ -187,15 +187,6 @@ const EMPTY_EMPLOYEE_FORM: EmployeeFormValues = {
   employeeId: "", name: "", email: "", phone: "", department: "", designation: "", joiningDate: "", role: "employee",
 };
 const DIRECTORY_PAGE_SIZE = 5;
-const API_PAGE_SIZE = 100;
-
-async function fetchAllDirectoryEmployees() {
-  const first = await employeeApi.list({ page: 1, limit: API_PAGE_SIZE });
-  const remaining = await Promise.all(
-    Array.from({ length: Math.max(0, first.pages - 1) }, (_, index) => employeeApi.list({ page: index + 2, limit: API_PAGE_SIZE })),
-  );
-  return [first, ...remaining].flatMap((result) => result.items.map(mapBackendEmployee));
-}
 
 function employeeFormInput(values: EmployeeFormValues, employee?: DirectoryEmployee, actorRole?: WorkspaceRole): EmployeeInput {
   return {
@@ -219,7 +210,6 @@ export function EmployeeDirectory({ role, query, onNavigate }: { role: Workspace
   const [workLocations, setWorkLocations] = useState<Array<{ _id: string; name: string }>>([]);
   const [page, setPage] = useState(1);
   const [rows, setRows] = useState<DirectoryEmployee[]>([]);
-  const [filteredRows, setFilteredRows] = useState<DirectoryEmployee[]>([]);
   const [total, setTotal] = useState(0);
   const [pages, setPages] = useState(1);
   const [loading, setLoading] = useState(true);
@@ -240,11 +230,12 @@ export function EmployeeDirectory({ role, query, onNavigate }: { role: Workspace
   const [migrationError, setMigrationError] = useState("");
   const [profileEmployeeId, setProfileEmployeeId] = useState("");
   const [stableQuery, setStableQuery] = useState(query.trim());
-  const directoryCache = useRef<DirectoryEmployee[] | null>(null);
-  const filteredMode = department !== "All departments" || Boolean(locationFilter);
-  const displayedRows = filteredMode ? filteredRows.slice((page - 1) * DIRECTORY_PAGE_SIZE, page * DIRECTORY_PAGE_SIZE) : rows;
-  const shownCount = filteredMode ? filteredRows.length : total;
-  const displayedPages = filteredMode ? Math.max(1, Math.ceil(filteredRows.length / DIRECTORY_PAGE_SIZE)) : Math.max(1, pages);
+  const departmentsLoaded = useRef(false);
+  // Search, department and location filters and pagination all run on the server;
+  // the browser only holds the current page.
+  const displayedRows = rows;
+  const shownCount = total;
+  const displayedPages = Math.max(1, pages);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setStableQuery(query.trim()), 250);
@@ -271,32 +262,23 @@ export function EmployeeDirectory({ role, query, onNavigate }: { role: Workspace
     });
     const load = async () => {
       try {
-        if (filteredMode) {
-          let allEmployees = directoryCache.current;
-          if (!allEmployees) {
-            allEmployees = await fetchAllDirectoryEmployees();
-            if (!active) return;
-            directoryCache.current = allEmployees;
-            setDepartmentOptions([...new Set(allEmployees.map((item) => item.department?.trim()).filter((item): item is string => Boolean(item)))].sort());
-          }
-          const matching = filterDirectoryEmployees(allEmployees, stableQuery, department, locationFilter);
-          if (!active) return;
-          setFilteredRows(matching);
-          setTotal(matching.length);
-          setPages(Math.max(1, Math.ceil(matching.length / DIRECTORY_PAGE_SIZE)));
-        } else {
-          const [result, allEmployees] = await Promise.all([
-            employeeApi.list({ page, limit: DIRECTORY_PAGE_SIZE, search: stableQuery }),
-            directoryCache.current ? Promise.resolve(directoryCache.current) : fetchAllDirectoryEmployees(),
-          ]);
-          if (!active) return;
-          setRows(result.items.map(mapBackendEmployee));
-          setTotal(result.total);
-          setPages(result.pages);
-          if (!directoryCache.current) {
-            directoryCache.current = allEmployees;
-            setDepartmentOptions([...new Set(allEmployees.map((item) => item.department?.trim()).filter((item): item is string => Boolean(item)))].sort());
-          }
+        const [result, departments] = await Promise.all([
+          employeeApi.list({
+            page,
+            limit: DIRECTORY_PAGE_SIZE,
+            search: stableQuery,
+            ...(department !== "All departments" ? { department } : {}),
+            ...(locationFilter ? { location: locationFilter } : {}),
+          }),
+          departmentsLoaded.current ? Promise.resolve(null) : employeeApi.departments(),
+        ]);
+        if (!active) return;
+        setRows(result.items.map(mapBackendEmployee));
+        setTotal(result.total);
+        setPages(result.pages);
+        if (departments) {
+          departmentsLoaded.current = true;
+          setDepartmentOptions(departments.items);
         }
       } catch (issue) {
         if (active) setError(issue instanceof ApiError ? issue.message : "Unable to load employees. Please retry.");
@@ -306,10 +288,10 @@ export function EmployeeDirectory({ role, query, onNavigate }: { role: Workspace
     };
     void load();
     return () => { active = false; };
-  }, [role, page, stableQuery, department, locationFilter, filteredMode, refreshKey]);
+  }, [role, page, stableQuery, department, locationFilter, refreshKey]);
 
   const refreshDirectory = () => {
-    directoryCache.current = null;
+    departmentsLoaded.current = false;
     setPage(1);
     setRefreshKey((current) => current + 1);
   };

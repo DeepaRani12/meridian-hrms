@@ -3,6 +3,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { AttendanceMachineActivity } from '@/components/meridian/attendance-machine-activity';
 import { AttendanceMachineSetup } from '@/components/meridian/attendance-machine-setup';
+import { AttendanceMachineUsers } from '@/components/meridian/attendance-machine-users';
 import {
   attendanceMachineApi, employeeApi, locationApi,
   type AttendanceMachineMapping, type AttendanceMachineRecord, type WorkLocationInput,
@@ -216,6 +217,7 @@ export function AttendanceMachineManagement({ role }: { role: Role }) {
         <div className="flex items-end gap-2"><Button disabled={busy}>{busy ? 'Saving…' : editingMappingId ? 'Save employee setup' : 'Add employee setup'}</Button>{editingMappingId && <Button type="button" variant="outline" disabled={busy} onClick={() => { setEditingMappingId(''); setMappingForm(emptyMapping); }}>Cancel</Button>}</div>
       </form>}
     </section>
+    {selectedMachine && <AttendanceMachineUsers machineId={selectedMachine._id} role={role} employees={employees} />}
     <AttendanceMachineActivity machineId={selectedMachineId} role={role} employees={employees} locations={locations} />
   </section>;
 }

@@ -293,6 +293,7 @@ export type AttendanceMachineRecord = {
   isActive: boolean;
   lastSeenAt?: string;
   lastPunchAt?: string;
+  lastUserSyncAt?: string | null;
   mappedEmployeeCount?: number;
   status: string;
 };
@@ -417,11 +418,15 @@ export const profileApi = {
 };
 
 export const employeeApi = {
-  list({ page = 1, limit = 20, search, location }: { page?: number; limit?: number; search?: string; location?: string } = {}) {
+  list({ page = 1, limit = 20, search, location, department }: { page?: number; limit?: number; search?: string; location?: string; department?: string } = {}) {
     const params = new URLSearchParams({ page: String(page), limit: String(limit) });
     if (search?.trim()) params.set("search", search.trim());
     if (location?.trim()) params.set("location", location.trim());
+    if (department?.trim()) params.set("department", department.trim());
     return apiRequest<EmployeeListResponse>(`/employees?${params.toString()}`);
+  },
+  departments() {
+    return apiRequest<{ items: string[] }>("/employees/departments");
   },
   create(input: EmployeeInput) {
     return apiRequest<{ user: EmployeeMutationUser; temporaryPassword: string }>("/employees", {
@@ -596,6 +601,109 @@ export const attendanceMachineApi = {
   dismissPunch(id: string) {
     return apiRequest<{ status: 'dismissed' }>(`/attendance-machines/events/${encodeURIComponent(id)}/dismiss`, { method: 'POST' });
   },
+  users(machineId: string) {
+    return apiRequest<MachineUserList>(`/attendance-machines/${encodeURIComponent(machineId)}/users`);
+  },
+  refreshUsers(machineId: string) {
+    return apiRequest<{ command: DeviceCommandRecord }>(`/attendance-machines/${encodeURIComponent(machineId)}/users/refresh`, { method: 'POST' });
+  },
+  linkUser(machineId: string, userId: string, input: { employeeId: string; attendanceMode?: AttendanceMachineMapping['attendanceMode'] }) {
+    return apiRequest<{ item: MachineUserRecord; mappingCreated: boolean; retry: MachineUserRetrySummary }>(`/attendance-machines/${encodeURIComponent(machineId)}/users/${encodeURIComponent(userId)}/link`, { method: 'POST', body: JSON.stringify(input) });
+  },
+  ignoreUser(machineId: string, userId: string) {
+    return apiRequest<{ item: MachineUserRecord }>(`/attendance-machines/${encodeURIComponent(machineId)}/users/${encodeURIComponent(userId)}/ignore`, { method: 'POST' });
+  },
+  createEmployeeFromUser(machineId: string, userId: string, input: MachineUserEmployeeInput) {
+    return apiRequest<{ user: EmployeeMutationUser; temporaryPassword: string; item: MachineUserRecord; linked: boolean; linkError?: string; retry?: MachineUserRetrySummary }>(`/attendance-machines/${encodeURIComponent(machineId)}/users/${encodeURIComponent(userId)}/create-employee`, { method: 'POST', body: JSON.stringify(input) });
+  },
+  revealCredential(machineId: string, userId: string, reason: string) {
+    return apiRequest<{ credential: string }>(`/attendance-machines/${encodeURIComponent(machineId)}/users/${encodeURIComponent(userId)}/credential`, { method: 'POST', body: JSON.stringify({ reason }) });
+  },
+  commands(machineId: string) {
+    return apiRequest<{ items: DeviceCommandRecord[] }>(`/attendance-machines/${encodeURIComponent(machineId)}/commands`);
+  },
+  capture(machineId: string) {
+    return apiRequest<{ capture: TrafficCaptureState; items: TrafficCaptureRecord[] }>(`/attendance-machines/${encodeURIComponent(machineId)}/capture`);
+  },
+  setCapture(machineId: string, enabled: boolean) {
+    return apiRequest<{ capture: TrafficCaptureState }>(`/attendance-machines/${encodeURIComponent(machineId)}/capture`, { method: 'PUT', body: JSON.stringify({ enabled }) });
+  },
+};
+
+export type MachineUserRecord = {
+  _id: string;
+  machine: string;
+  serialNumber: string;
+  deviceUserId: string;
+  name: string;
+  cardNumber: string;
+  privilege: number | null;
+  group: string;
+  credentialPresent: boolean;
+  credentialUpdatedAt?: string | null;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  status: 'pending' | 'linked' | 'ignored';
+  employee?: string | { _id: string; employeeId?: string; name: string; department?: string; isActive?: boolean } | null;
+  linkedAt?: string | null;
+  ignoredAt?: string | null;
+};
+
+export type MachineUserList = {
+  items: MachineUserRecord[];
+  counts: Record<MachineUserRecord['status'], number>;
+  lastUserSyncAt: string | null;
+  hasReceivedUsers: boolean;
+  credentialEncryptionConfigured: boolean;
+};
+
+export type MachineUserRetrySummary = { attempted: number; processed: number; unmapped: number; rejected: number; error: number };
+
+export type MachineUserEmployeeInput = {
+  email: string;
+  role: 'hr' | 'employee';
+  department: string;
+  designation: string;
+  joiningDate: string;
+  name?: string;
+  phone?: string;
+  attendanceMode?: AttendanceMachineMapping['attendanceMode'];
+};
+
+export type DeviceCommandRecord = {
+  _id: string;
+  commandId: number;
+  kind: 'query-users';
+  commandText: string;
+  status: 'queued' | 'sent' | 'acknowledged' | 'failed';
+  createdAt: string;
+  sentAt?: string | null;
+  acknowledgedAt?: string | null;
+  failedAt?: string | null;
+  returnCode?: number | null;
+  failureReason?: string;
+  reply?: string;
+};
+
+export type TrafficCaptureState = {
+  enabled: boolean;
+  startedAt: string | null;
+  expiresAt: string | null;
+  requestCount: number;
+  maxRequests: number;
+  stoppedAt: string | null;
+  stopReason: '' | 'manual' | 'time-limit' | 'request-limit';
+};
+
+export type TrafficCaptureRecord = {
+  _id: string;
+  receivedAt: string;
+  method: string;
+  path: string;
+  query: { table: string; options: string; SN: string };
+  contentLength: number;
+  bodyPreview: string;
+  responseStatus: number | null;
 };
 
 export const dashboardApi = {

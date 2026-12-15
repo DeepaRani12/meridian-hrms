@@ -27,6 +27,8 @@ import * as attendanceMachineModule from './controllers/attendanceMachineControl
 import * as iclockModule from './controllers/iclockController.js';
 import * as privacySettingsModule from './controllers/privacySettingsController.js';
 import { iclockRateLimiters } from './middleware/iclockRateLimit.js';
+import * as machineUserModule from './controllers/machineUserController.js';
+import { iclockTrafficRecorder } from './services/iclockTrafficCapture.js';
 
 // Express 4 does not forward rejected async-handler promises to error middleware.
 const withAsyncErrors = (controller) => Object.fromEntries(Object.entries(controller).map(([name, handler]) => [name,
@@ -50,6 +52,7 @@ const setup = withAsyncErrors(setupModule);
 const reports = withAsyncErrors(reportModule);
 const attendanceMachines = withAsyncErrors(attendanceMachineModule);
 const iclock = withAsyncErrors(iclockModule);
+const machineUsers = withAsyncErrors(machineUserModule);
 const privacySettings = withAsyncErrors(privacySettingsModule);
 const app = express();
 
@@ -115,6 +118,8 @@ app.use((req, res, next) => {
 // Razorpay signs the original bytes. This route must run before express.json().
 app.post('/api/payments/razorpay/webhook', express.raw({ type: 'application/json', limit: '1mb' }), payments.razorpayWebhook);
 const iclockLimits = [iclockRateLimiters.byIp, iclockRateLimiters.bySerial];
+// One concise log line per iClock request; sanitized capture only when an Admin enabled it.
+app.use('/iclock', iclockTrafficRecorder);
 app.get('/iclock/cdata', ...iclockLimits, iclock.handshake);
 app.post('/iclock/cdata', ...iclockLimits, express.raw({ type: () => true, limit: '64kb' }), iclock.receiveAttlog);
 app.get('/iclock/getrequest', ...iclockLimits, iclock.getRequest);
@@ -150,6 +155,7 @@ app.get("/api/employees/setup-readiness", allow("admin", "hr"), employeeManageme
 app.get("/api/employees/:employeeId/360", allow("admin", "hr"), employeeManagement.employee360);
 app.patch("/api/employees/:id/primary-location", allow("admin"), hr.setPrimaryWorkLocation);
 app.put("/api/employees/primary-location/department", allow("admin"), hr.setDepartmentPrimaryWorkLocation);
+app.get("/api/employees/departments", allow("admin", "hr"), hr.employeeDepartments);
 app.get("/api/employees", allow("admin", "hr"), hr.employees);
 app.post("/api/employees", allow("admin", "hr"), hr.createEmployee);
 app.patch("/api/employees/:id", allow("admin", "hr"), hr.updateEmployee);
@@ -190,6 +196,15 @@ app.get('/api/attendance-machines/review', allow('admin', 'hr'), iclock.listPunc
 app.get('/api/attendance-machines/:machineId/punches', allow('admin', 'hr'), iclock.listMachinePunches);
 app.post('/api/attendance-machines/events/:eventId/retry', allow('admin', 'hr'), iclock.retryPunch);
 app.post('/api/attendance-machines/events/:eventId/dismiss', allow('admin', 'hr'), iclock.dismissPunch);
+app.get('/api/attendance-machines/:machineId/users', allow('admin', 'hr'), machineUsers.listMachineUsers);
+app.post('/api/attendance-machines/:machineId/users/refresh', allow('admin'), machineUsers.refreshMachineUsers);
+app.post('/api/attendance-machines/:machineId/users/:userId/link', allow('admin'), machineUsers.linkMachineUser);
+app.post('/api/attendance-machines/:machineId/users/:userId/ignore', allow('admin'), machineUsers.ignoreMachineUser);
+app.post('/api/attendance-machines/:machineId/users/:userId/create-employee', allow('admin'), machineUsers.createEmployeeFromMachineUser);
+app.post('/api/attendance-machines/:machineId/users/:userId/credential', allow('admin'), machineUsers.revealMachineUserCredential);
+app.get('/api/attendance-machines/:machineId/commands', allow('admin'), machineUsers.listMachineCommands);
+app.get('/api/attendance-machines/:machineId/capture', allow('admin'), machineUsers.getTrafficCapture);
+app.put('/api/attendance-machines/:machineId/capture', allow('admin'), machineUsers.setTrafficCapture);
 app.get('/api/locations', allow('admin', 'hr'), locations.listLocations);
 app.post('/api/locations', allow('admin'), locations.createLocation);
 app.patch('/api/locations/:locationId', allow('admin'), locations.updateLocation);
