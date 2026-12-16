@@ -115,6 +115,21 @@ app.use((req, res, next) => {
   }
   return next();
 });
+
+app.use('/iclock', express.raw({ type: () => true, limit: '2mb' }), (req, res, next) => {
+  const body = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+  console.log(JSON.stringify({
+    evt: 'iclock.in',
+    method: req.method,
+    path: req.path,
+    query: req.query,
+    bytes: body.length,
+    preview: body.toString('utf8', 0, 300).replace(/[^\x20-\x7E\t\r\n]/g, '?'),
+  }));
+  next();
+});
+
+
 // Razorpay signs the original bytes. This route must run before express.json().
 app.post('/api/payments/razorpay/webhook', express.raw({ type: 'application/json', limit: '1mb' }), payments.razorpayWebhook);
 const iclockLimits = [iclockRateLimiters.byIp, iclockRateLimiters.bySerial];
@@ -127,6 +142,12 @@ app.get('/iclock/devicecmd', ...iclockLimits, iclock.deviceCommand);
 app.post('/iclock/devicecmd', ...iclockLimits, express.raw({ type: () => true, limit: '64kb' }), iclock.deviceCommand);
 app.use(express.json({ limit: "32kb" }));
 app.use(morgan("tiny"));
+
+app.all('/iclock/*', (req, res) => {
+  console.log(JSON.stringify({ evt: 'iclock.unhandled', method: req.method, url: req.originalUrl }));
+  res.status(200).type('text/plain').send('OK');
+});
+
 const authLimiter = rateLimit({
   windowMs: 60000,
   limit: 10,
